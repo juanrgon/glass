@@ -1,0 +1,88 @@
+// Slash-separated paths, like Go's path package.
+
+// clean_path is the shortest path that means the same as p, like Go's
+// path.Clean.
+fn clean_path(p: Str) -> Str {
+    if p == "" {
+        return "."
+    }
+    let rooted = p.starts_with("/")
+    var out: List[Str] = []
+    for part in split(p, "/") {
+        if part == "" or part == "." {
+            continue
+        }
+        if part == ".." {
+            let n = len(out)
+            if n > 0 and out[n - 1] != ".." {
+                let _ = pop(mut out)
+            } else if not rooted {
+                push(mut out, "..")
+            }
+            continue
+        }
+        push(mut out, part)
+    }
+    let body = join(out, "/")
+    if rooted {
+        return "/" + body
+    }
+    if body == "" {
+        return "."
+    }
+    body
+}
+
+// path_dir is everything before the last slash, cleaned, like Go's
+// path.Dir.
+fn path_dir(p: Str) -> Str {
+    let cs = chars(p)
+    var i = len(cs) - 1
+    while i >= 0 and cs[i] != "/" {
+        i = i - 1
+    }
+    clean_path(join(slice(cs, 0, i + 1), ""))
+}
+
+// path_base is the last part of a path, like Go's path.Base.
+fn path_base(p: Str) -> Str {
+    if p == "" {
+        return "."
+    }
+    var cs = chars(p)
+    while len(cs) > 0 and cs[len(cs) - 1] == "/" {
+        let _ = pop(mut cs)
+    }
+    if len(cs) == 0 {
+        return "/"
+    }
+    var i = len(cs) - 1
+    while i >= 0 and cs[i] != "/" {
+        i = i - 1
+    }
+    join(slice(cs, i + 1, len(cs)), "")
+}
+
+// path_join joins two paths with a slash and cleans the result.
+fn path_join(a: Str, b: Str) -> Str {
+    if a == "" {
+        return clean_path(b)
+    }
+    if b == "" {
+        return clean_path(a)
+    }
+    clean_path(a + "/" + b)
+}
+
+// trim_ext drops the extension, like .glass, from a file name.
+fn trim_ext(s: Str) -> Str {
+    let cs = chars(s)
+    var i = len(cs) - 1
+    while i >= 0 and cs[i] != "/" {
+        if cs[i] == "." {
+            return join(slice(cs, 0, i), "")
+        }
+        i = i - 1
+    }
+    s
+}

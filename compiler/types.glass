@@ -1,0 +1,817 @@
+// Types as the checker sees them, and the rules for comparing them.
+
+use ast.{Effect, effect_str}
+
+// Ty is a Glass type. Unknown is a part not known yet, like the item type
+// of an empty list. Invalid is the type of an expression that already had
+// an error: it fits everywhere, so one mistake gives one message.
+enum Ty {
+    Unknown
+    Basic(Str, Str)
+    ListOf(Ty)
+    MapOf(Ty, Ty)
+    TupleOf(List[Ty])
+    ResultOf(Ty, Ty)
+    FnOf(FnTy)
+    Var(TVar)
+    RecordOf(Named)
+    EnumOf(Named)
+    Never
+    Invalid
+}
+
+// TVar is a type parameter, like T in fn first[T](xs: List[T]) -> T. id
+// tells apart two parameters with the same name.
+type TVar {
+    id: Int
+    name: Str
+}
+
+// FnTy is a function type. muts is empty, or says for each parameter
+// whether it is mut.
+type FnTy {
+    params: List[Ty]
+    muts: List[Bool]
+    ret: Ty
+    effects: List[Effect]
+}
+
+// Named is a record or enum type. decl tells which declaration it comes
+// from. A generic declaration is used through instances, which have inst
+// set and one argument for each type parameter.
+type Named {
+    decl: Int
+    name: Str
+    module: Str
+    inst: Bool
+    args: List[Ty]
+}
+
+type FieldTy {
+    name: Str
+    ty: Ty
+}
+
+type VariantTy {
+    name: Str
+    payload: List[Ty]
+}
+
+// TypeTable holds the fields, variants and type parameters of every record
+// and enum declaration, by declaration.
+type TypeTable {
+    fields: Map[Int, List[FieldTy]]
+    variants: Map[Int, List[VariantTy]]
+    params: Map[Int, List[TVar]]
+}
+
+const t_int = Ty.Basic("Int", "")
+const t_dec = Ty.Basic("Dec", "")
+const t_str = Ty.Basic("Str", "")
+const t_bool = Ty.Basic("Bool", "")
+const t_unit = Ty.Basic("()", "")
+const t_range = Ty.Basic("Range", "")
+
+fn str_list() -> Ty {
+    Ty.ListOf(t_str)
+}
+
+fn no_effects() -> List[Effect] {
+    []
+}
+
+fn fn_ty(params: List[Ty], ret: Ty) -> Ty {
+    let muts: List[Bool] = []
+    Ty.FnOf(FnTy(params: params, muts: muts, ret: ret, effects: no_effects()))
+}
+
+// ---- printing ----
+
+fn ty_str(t: Ty) -> Str {
+    match t {
+        Unknown => "?"
+        Basic(name, unit_name) => if unit_name == "" { name } else { "{name}[{unit_name}]" }
+        ListOf(el) => "List[{ty_str(el)}]"
+        MapOf(k, v) => "Map[{ty_str(k)}, {ty_str(v)}]"
+        TupleOf(elems) => "({tys_str(elems)})"
+        ResultOf(o, e) => "{ty_str(o)} or {ty_str(e)}"
+        FnOf(f) => fn_str(f)
+        Var(tv) => tv.name
+        RecordOf(n) => n.name + args_str(n.args)
+        EnumOf(n) => n.name + args_str(n.args)
+        Never => "Never"
+        Invalid => "<invalid>"
+    }
+}
+
+fn tys_str(ts: List[Ty]) -> Str {
+    var parts: List[Str] = []
+    for t in ts {
+        push(mut parts, ty_str(t))
+    }
+    join(parts, ", ")
+}
+
+fn args_str(args: List[Ty]) -> Str {
+    if len(args) == 0 {
+        return ""
+    }
+    "[{tys_str(args)}]"
+}
+
+fn mut_at(f: FnTy, i: Int) -> Bool {
+    i < len(f.muts) and f.muts[i]
+}
+
+fn fn_str(f: FnTy) -> Str {
+    var ps: List[Str] = []
+    for (i, p) in enumerate(f.params) {
+        if mut_at(f, i) {
+            push(mut ps, "mut " + ty_str(p))
+        } else {
+            push(mut ps, ty_str(p))
+        }
+    }
+    let sep = ", "
+    let s = "Fn({join(ps, sep)}) -> {ty_str(f.ret)}"
+    if len(f.effects) > 0 {
+        return s + " uses " + effects_str(f.effects)
+    }
+    s
+}
+
+fn effects_str(es: List[Effect]) -> Str {
+    var parts: List[Str] = []
+    for e in es {
+        push(mut parts, effect_str(e))
+    }
+    join(parts, ", ")
+}
+
+// ---- simple tests ----
+
+fn is_unknown(t: Ty) -> Bool {
+    match t {
+        Unknown => true
+        _ because "only Unknown is unknown" => false
+    }
+}
+
+fn is_invalid(t: Ty) -> Bool {
+    match t {
+        Invalid => true
+        _ because "only Invalid is invalid" => false
+    }
+}
+
+fn is_never(t: Ty) -> Bool {
+    match t {
+        Never => true
+        _ because "only Never is never" => false
+    }
+}
+
+fn is_basic(t: Ty, want: Str) -> Bool {
+    match t {
+        Basic(name, _) => name == want
+        _ because "other types are not basic" => false
+    }
+}
+
+fn is_num(t: Ty) -> Bool {
+    is_basic(t, "Int") or is_basic(t, "Dec")
+}
+
+fn is_fn(t: Ty) -> Bool {
+    match t {
+        FnOf(_) => true
+        _ because "other types are not functions" => false
+    }
+}
+
+fn is_result(t: Ty) -> Bool {
+    match t {
+        ResultOf(_, _) => true
+        _ because "other types are not results" => false
+    }
+}
+
+fn is_list(t: Ty) -> Bool {
+    match t {
+        ListOf(_) => true
+        _ because "other types are not lists" => false
+    }
+}
+
+fn is_map(t: Ty) -> Bool {
+    match t {
+        MapOf(_, _) => true
+        _ because "other types are not maps" => false
+    }
+}
+
+fn is_record(t: Ty) -> Bool {
+    match t {
+        RecordOf(_) => true
+        _ because "other types are not records" => false
+    }
+}
+
+fn is_enum(t: Ty) -> Bool {
+    match t {
+        EnumOf(_) => true
+        _ because "other types are not enums" => false
+    }
+}
+
+// ---- records and enums ----
+
+fn inst_named(n: Named, args: List[Ty]) -> Named {
+    Named(decl: n.decl, name: n.name, module: n.module, inst: true, args: args)
+}
+
+fn decl_params(tt: TypeTable, decl: Int) -> List[TVar] {
+    get_or(get(tt.params, decl), [])
+}
+
+fn is_generic(tt: TypeTable, n: Named) -> Bool {
+    len(decl_params(tt, n.decl)) > 0
+}
+
+fn bindings(params: List[TVar], args: List[Ty]) -> Map[Int, Ty] {
+    var m: Map[Int, Ty] = [:]
+    for (i, p) in enumerate(params) {
+        if i < len(args) {
+            m[p.id] = args[i]
+        }
+    }
+    m
+}
+
+// self_args turns a declaration's own parameters into type arguments, for
+// uses like Pair[A, B] inside the declaration of Pair.
+fn self_args(params: List[TVar]) -> List[Ty] {
+    var out: List[Ty] = []
+    for p in params {
+        push(mut out, Ty.Var(p))
+    }
+    out
+}
+
+// record_fields is the fields of a record, with type arguments filled in.
+fn record_fields(tt: TypeTable, n: Named) -> List[FieldTy] {
+    let base: List[FieldTy] = get_or(get(tt.fields, n.decl), [])
+    if not n.inst {
+        return base
+    }
+    let m = bindings(decl_params(tt, n.decl), n.args)
+    var out: List[FieldTy] = []
+    for f in base {
+        push(mut out, FieldTy(name: f.name, ty: subst(f.ty, m)))
+    }
+    out
+}
+
+fn record_field(tt: TypeTable, n: Named, name: Str) -> Option[FieldTy] {
+    find(record_fields(tt, n), fn(f: FieldTy) -> Bool { f.name == name })
+}
+
+// enum_variants is the variants of an enum, with type arguments filled in.
+fn enum_variants(tt: TypeTable, n: Named) -> List[VariantTy] {
+    let base: List[VariantTy] = get_or(get(tt.variants, n.decl), [])
+    if not n.inst {
+        return base
+    }
+    let m = bindings(decl_params(tt, n.decl), n.args)
+    var out: List[VariantTy] = []
+    for v in base {
+        push(mut out, VariantTy(name: v.name, payload: subst_all(v.payload, m)))
+    }
+    out
+}
+
+fn enum_variant(tt: TypeTable, n: Named, name: Str) -> Option[VariantTy] {
+    find(enum_variants(tt, n), fn(v: VariantTy) -> Bool { v.name == name })
+}
+
+// ---- substitution and inference ----
+
+// subst replaces type parameters in t using m. A parameter that maps to
+// Unknown becomes unknown; one missing from m stays as it is.
+fn subst(t: Ty, m: Map[Int, Ty]) -> Ty {
+    if len(m) == 0 {
+        return t
+    }
+    match t {
+        Var(tv) => get_or(get(m, tv.id), t)
+        ListOf(el) => Ty.ListOf(subst(el, m))
+        MapOf(k, v) => Ty.MapOf(subst(k, m), subst(v, m))
+        TupleOf(elems) => Ty.TupleOf(subst_all(elems, m))
+        ResultOf(o, e) => Ty.ResultOf(subst(o, m), subst(e, m))
+        FnOf(f) => Ty.FnOf(
+            FnTy(
+                params: subst_all(f.params, m),
+                muts: f.muts,
+                ret: subst(f.ret, m),
+                effects: f.effects,
+            ),
+        )
+
+        RecordOf(n) => if n.inst { Ty.RecordOf(inst_named(n, subst_all(n.args, m))) } else { t }
+        EnumOf(n) => if n.inst { Ty.EnumOf(inst_named(n, subst_all(n.args, m))) } else { t }
+        _ because "basic and special types hold no parameters" => t
+    }
+}
+
+fn subst_all(ts: List[Ty], m: Map[Int, Ty]) -> List[Ty] {
+    var out: List[Ty] = []
+    for t in ts {
+        push(mut out, subst(t, m))
+    }
+    out
+}
+
+// unify matches a type that has parameters (pat) against a known type,
+// recording what each parameter in binds must be. It never reports
+// errors; the caller checks the filled-in type afterwards.
+fn unify(pat: Ty, actual: Ty, mut binds: Map[Int, Ty]) {
+    if is_unknown(actual) or is_invalid(actual) or is_never(actual) {
+        return
+    }
+    match pat {
+        Var(tv) => {
+            match get(binds, tv.id) {
+                Some(cur) => {
+                    let (m, fits) = merge(cur, actual)
+                    if fits {
+                        binds[tv.id] = m
+                    }
+                }
+                None => ()
+            }
+        }
+        ListOf(pe) => match actual {
+            ListOf(ae) => unify(pe, ae, mut binds)
+            _ because "a different shape says nothing" => ()
+        }
+        MapOf(pk, pv) => match actual {
+            MapOf(ak, av) => {
+                unify(pk, ak, mut binds)
+                unify(pv, av, mut binds)
+            }
+            _ because "a different shape says nothing" => ()
+        }
+        TupleOf(pes) => match actual {
+            TupleOf(aes) => if len(aes) == len(pes) {
+                unify_args(pes, aes, mut binds)
+            }
+            _ because "a different shape says nothing" => ()
+        }
+        ResultOf(po, pe) => match actual {
+            ResultOf(ao, ae) => {
+                unify(po, ao, mut binds)
+                unify(pe, ae, mut binds)
+            }
+            _ because "a different shape says nothing" => ()
+        }
+        FnOf(pf) => match actual {
+            FnOf(af) => if len(af.params) == len(pf.params) {
+                unify_args(pf.params, af.params, mut binds)
+                unify(pf.ret, af.ret, mut binds)
+            }
+            _ because "a different shape says nothing" => ()
+        }
+        RecordOf(pn) => match actual {
+            RecordOf(an) => if an.decl == pn.decl {
+                unify_args(pn.args, an.args, mut binds)
+            }
+            _ because "a different shape says nothing" => ()
+        }
+        EnumOf(pn) => match actual {
+            EnumOf(an) => if an.decl == pn.decl {
+                unify_args(pn.args, an.args, mut binds)
+            }
+            _ because "a different shape says nothing" => ()
+        }
+        _ because "other types hold no parameters" => ()
+    }
+}
+
+fn unify_args(pats: List[Ty], actual: List[Ty], mut binds: Map[Int, Ty]) {
+    for (i, p) in enumerate(pats) {
+        if i < len(actual) {
+            unify(p, actual[i], mut binds)
+        }
+    }
+}
+
+// mentions says whether t refers to the type parameter tv.
+fn mentions(t: Ty, tv: TVar) -> Bool {
+    match t {
+        Var(v) => v.id == tv.id
+        ListOf(el) => mentions(el, tv)
+        MapOf(k, v) => mentions(k, tv) or mentions(v, tv)
+        TupleOf(elems) => any_mentions(elems, tv)
+        ResultOf(o, e) => mentions(o, tv) or mentions(e, tv)
+        FnOf(f) => any_mentions(f.params, tv) or mentions(f.ret, tv)
+        RecordOf(n) => any_mentions(n.args, tv)
+        EnumOf(n) => any_mentions(n.args, tv)
+        _ because "other types hold no parameters" => false
+    }
+}
+
+fn any_mentions(ts: List[Ty], tv: TVar) -> Bool {
+    any(ts, fn(t: Ty) -> Bool { mentions(t, tv) })
+}
+
+// ---- functions inside types ----
+
+// has_fn says whether a type holds a function anywhere in its own shape.
+fn has_fn(t: Ty) -> Bool {
+    match t {
+        FnOf(_) => true
+        ListOf(el) => has_fn(el)
+        MapOf(k, v) => has_fn(k) or has_fn(v)
+        TupleOf(elems) => any_fn(elems)
+        ResultOf(o, e) => has_fn(o) or has_fn(e)
+        RecordOf(n) => any_fn(n.args)
+        EnumOf(n) => any_fn(n.args)
+        _ because "other types hold no functions" => false
+    }
+}
+
+fn any_fn(ts: List[Ty]) -> Bool {
+    any(ts, fn(t: Ty) -> Bool { has_fn(t) })
+}
+
+// holds_fn says whether a value of t can hold a function anywhere inside
+// it, including in record fields and enum payloads. Such values cannot be
+// compared, so they cannot be map keys or type arguments.
+fn holds_fn(tt: TypeTable, t: Ty) -> Bool {
+    var seen: Map[Str, Bool] = [:]
+    holds_fn_seen(tt, t, mut seen)
+}
+
+fn holds_fn_seen(tt: TypeTable, t: Ty, mut seen: Map[Str, Bool]) -> Bool {
+    match t {
+        FnOf(_) => true
+        ListOf(el) => holds_fn_seen(tt, el, mut seen)
+        MapOf(k, v) => holds_fn_seen(tt, k, mut seen) or holds_fn_seen(tt, v, mut seen)
+        TupleOf(elems) => {
+            for el in elems {
+                if holds_fn_seen(tt, el, mut seen) {
+                    return true
+                }
+            }
+            false
+        }
+        ResultOf(o, e) => holds_fn_seen(tt, o, mut seen) or holds_fn_seen(tt, e, mut seen)
+        RecordOf(n) => {
+            let k = ty_str(t)
+            if contains(seen, k) {
+                return false
+            }
+            seen[k] = true
+            for f in record_fields(tt, n) {
+                if holds_fn_seen(tt, f.ty, mut seen) {
+                    return true
+                }
+            }
+            false
+        }
+        EnumOf(n) => {
+            let k = ty_str(t)
+            if contains(seen, k) {
+                return false
+            }
+            seen[k] = true
+            for v in enum_variants(tt, n) {
+                for p in v.payload {
+                    if holds_fn_seen(tt, p, mut seen) {
+                        return true
+                    }
+                }
+            }
+            false
+        }
+        _ because "other types hold no functions" => false
+    }
+}
+
+// ---- effects ----
+
+fn trim_one_slash(s: Str) -> Str {
+    if s.ends_with("/") {
+        return slice(s, 0, len(s) - 1)
+    }
+    s
+}
+
+// covers says whether a declared effect allows a needed one.
+fn covers(d: Effect, req: Effect) -> Bool {
+    if d.name != req.name {
+        return false
+    }
+    if d.arg == "" or req.arg == "*" or d.arg == req.arg {
+        return true
+    }
+    (req.name == "fs.read" or req.name == "fs.write") and req.arg.starts_with(
+        trim_one_slash(d.arg) + "/",
+    )
+}
+
+// effects_within says whether every effect in src is allowed by dst. A
+// function that touches less fits where more is allowed.
+fn effects_within(src: List[Effect], dst: List[Effect]) -> Bool {
+    for s in src {
+        if not any(dst, fn(d: Effect) -> Bool { covers(d, s) }) {
+            return false
+        }
+    }
+    true
+}
+
+// ---- comparing types ----
+
+// complete says whether t has no unknown parts.
+fn complete(t: Ty) -> Bool {
+    match t {
+        Unknown => false
+        ListOf(el) => complete(el)
+        MapOf(k, v) => complete(k) and complete(v)
+        TupleOf(elems) => all_complete(elems)
+        ResultOf(o, e) => complete(o) and complete(e)
+        FnOf(f) => all_complete(f.params) and complete(f.ret)
+        RecordOf(n) => all_complete(n.args)
+        EnumOf(n) => all_complete(n.args)
+        _ because "other types have no parts" => true
+    }
+}
+
+fn all_complete(ts: List[Ty]) -> Bool {
+    all(ts, fn(t: Ty) -> Bool { complete(t) })
+}
+
+fn all_same(a: List[Ty], b: List[Ty]) -> Bool {
+    if len(a) != len(b) {
+        return false
+    }
+    for (i, x) in enumerate(a) {
+        if not same(x, b[i]) {
+            return false
+        }
+    }
+    true
+}
+
+fn all_assignable(src: List[Ty], dst: List[Ty]) -> Bool {
+    if len(src) != len(dst) {
+        return false
+    }
+    for (i, x) in enumerate(src) {
+        if not assignable(x, dst[i]) {
+            return false
+        }
+    }
+    true
+}
+
+// same says whether two types are identical.
+fn same(a: Ty, b: Ty) -> Bool {
+    match (a, b) {
+        (Unknown, Unknown) => true
+        (Basic(an, au), Basic(bn, bu)) => an == bn and au == bu
+        (ListOf(ae), ListOf(be)) => same(ae, be)
+        (MapOf(ak, av), MapOf(bk, bv)) => same(ak, bk) and same(av, bv)
+        (TupleOf(aes), TupleOf(bes)) => all_same(aes, bes)
+        (ResultOf(ao, ae), ResultOf(bo, be)) => same(ao, bo) and same(ae, be)
+        (FnOf(af), FnOf(bf)) => same(af.ret, bf.ret) and all_same(af.params, bf.params) and effects_within(
+            af.effects,
+            bf.effects,
+        ) and effects_within(bf.effects, af.effects)
+
+        (RecordOf(an), RecordOf(bn)) => an.decl == bn.decl and all_same(an.args, bn.args)
+        (EnumOf(an), EnumOf(bn)) => an.decl == bn.decl and all_same(an.args, bn.args)
+        (Var(av), Var(bv)) => av.id == bv.id
+        (Never, Never) => true
+        (Invalid, Invalid) => true
+        _ because "types of different kinds are never the same" => false
+    }
+}
+
+// assignable says whether a value of type src can be used where dst is
+// expected. Unknown parts of src (like the item of []) fit anything.
+fn assignable(src: Ty, dst: Ty) -> Bool {
+    if is_unknown(src) or is_invalid(src) or is_invalid(dst) or is_never(src) {
+        return true
+    }
+    match (src, dst) {
+        (ListOf(se), ListOf(de)) => assignable(se, de)
+        (ListOf(_), _) => false
+        (MapOf(sk, sv), MapOf(dk, dv)) => assignable(sk, dk) and assignable(sv, dv)
+        (MapOf(_, _), _) => false
+        (TupleOf(ses), TupleOf(des)) => all_assignable(ses, des)
+        (TupleOf(_), _) => false
+        (ResultOf(so, se), ResultOf(do, de)) => assignable(so, do) and assignable(se, de)
+        (ResultOf(_, _), _) => false
+        (RecordOf(sn), RecordOf(dn)) => sn.decl == dn.decl and all_assignable(sn.args, dn.args)
+        (RecordOf(_), _) => false
+        (EnumOf(sn), EnumOf(dn)) => sn.decl == dn.decl and all_assignable(sn.args, dn.args)
+        (EnumOf(_), _) => false
+        (FnOf(sf), FnOf(df)) => same(sf.ret, df.ret) and all_same(sf.params, df.params) and effects_within(
+            sf.effects,
+            df.effects,
+        )
+
+        (FnOf(_), _) => false
+        _ because "the other kinds must match exactly" => same(src, dst)
+    }
+}
+
+fn merge_all(a: List[Ty], b: List[Ty]) -> (List[Ty], Bool) {
+    let none: List[Ty] = []
+    if len(a) != len(b) {
+        return (none, false)
+    }
+    var out: List[Ty] = []
+    for (i, x) in enumerate(a) {
+        let (m, fits) = merge(x, b[i])
+        if not fits {
+            return (none, false)
+        }
+        push(mut out, m)
+    }
+    (out, true)
+}
+
+// merge combines two types that should be the same, filling unknown
+// parts. The bool is false when they do not fit together.
+fn merge(a: Ty, b: Ty) -> (Ty, Bool) {
+    if is_unknown(a) or is_never(a) or is_invalid(a) {
+        return (b, true)
+    }
+    if is_unknown(b) or is_never(b) or is_invalid(b) {
+        return (a, true)
+    }
+    match (a, b) {
+        (ListOf(ae), ListOf(be)) => {
+            let (el, fits) = merge(ae, be)
+            (Ty.ListOf(el), fits)
+        }
+        (ListOf(_), _) => (Ty.Unknown, false)
+        (ResultOf(ao, ae), ResultOf(bo, be)) => {
+            let (o, fits_o) = merge(ao, bo)
+            let (e, fits_e) = merge(ae, be)
+            (Ty.ResultOf(o, e), fits_o and fits_e)
+        }
+        (ResultOf(_, _), _) => (Ty.Unknown, false)
+        (MapOf(ak, av), MapOf(bk, bv)) => {
+            let (k, fits_k) = merge(ak, bk)
+            let (v, fits_v) = merge(av, bv)
+            (Ty.MapOf(k, v), fits_k and fits_v)
+        }
+        (MapOf(_, _), _) => (Ty.Unknown, false)
+        (TupleOf(aes), TupleOf(bes)) => {
+            let (es, fits) = merge_all(aes, bes)
+            if not fits {
+                return (Ty.Unknown, false)
+            }
+            (Ty.TupleOf(es), true)
+        }
+        (TupleOf(_), _) => (Ty.Unknown, false)
+        // Two functions of the same shape merge into one that may use the
+        // effects of either.
+        (FnOf(af), FnOf(bf)) => {
+            if not same(af.ret, bf.ret) or not all_same(af.params, bf.params) {
+                return (a, same(a, b))
+            }
+            var effects = af.effects
+            for e in bf.effects {
+                if not effects_within([e], effects) {
+                    push(mut effects, e)
+                }
+            }
+            (Ty.FnOf(FnTy(params: af.params, muts: af.muts, ret: af.ret, effects: effects)), true)
+        }
+        (RecordOf(an), RecordOf(bn)) => {
+            if an.decl != bn.decl or not an.inst {
+                return (a, same(a, b))
+            }
+            let (args, fits) = merge_all(an.args, bn.args)
+            if not fits {
+                return (Ty.Unknown, false)
+            }
+            (Ty.RecordOf(inst_named(an, args)), true)
+        }
+        (EnumOf(an), EnumOf(bn)) => {
+            if an.decl != bn.decl or not an.inst {
+                return (a, same(a, b))
+            }
+            let (args, fits) = merge_all(an.args, bn.args)
+            if not fits {
+                return (Ty.Unknown, false)
+            }
+            (Ty.EnumOf(inst_named(an, args)), true)
+        }
+        _ because "the other kinds must be the same" => (a, same(a, b))
+    }
+}
+
+// merged is merge, or a when the two do not fit.
+fn merged(a: Ty, b: Ty) -> Ty {
+    let (m, fits) = merge(a, b)
+    if fits {
+        m
+    } else {
+        a
+    }
+}
+
+// ---- hints ----
+
+fn example_type(t: Ty) -> Str {
+    match t {
+        ListOf(el) => if is_unknown(el) { "List[Int]" } else { "List[{example_type(el)}]" }
+        ResultOf(o, e) => {
+            var ok_s = "Int"
+            var err_s = "MyError"
+            if not is_unknown(o) {
+                ok_s = example_type(o)
+            }
+            if not is_unknown(e) {
+                err_s = example_type(e)
+            }
+            ok_s + " or " + err_s
+        }
+        _ because "other types print as they are" => ty_str(t)
+    }
+}
+
+fn truth_hint(t: Ty) -> Str {
+    if is_basic(t, "Int") or is_basic(t, "Dec") {
+        return "Glass has no truthiness; compare explicitly, like x != 0"
+    }
+    if is_basic(t, "Str") {
+        return "Glass has no truthiness; compare explicitly, like s != \"\""
+    }
+    match t {
+        ListOf(_) => "Glass has no truthiness; compare explicitly, like len(xs) > 0"
+        MapOf(_, _) => "Glass has no truthiness; compare explicitly, like len(xs) > 0"
+        ResultOf(_, _) => "Glass has no truthiness; use match to look at ok(...) and err(...)"
+        RecordOf(_) => "Glass has no truthiness; compare a specific field or use match"
+        EnumOf(_) => "Glass has no truthiness; compare a specific field or use match"
+        _ because "other types get no hint" => ""
+    }
+}
+
+fn conversion_hint(got: Ty, want: Ty) -> Str {
+    match (got, want) {
+        (Basic(gn, gu), Basic(wn, wu)) => {
+            if gn == "Int" and wn == "Dec" and gu == wu {
+                return "convert it with dec(...)"
+            }
+            if gn == "Dec" and wn == "Int" and gu == wu {
+                return "convert it with round(...) or floor(...)"
+            }
+            if gn == wn and gu == "" and wu != "" {
+                return "give it a unit by multiplying: x * 1{wu}"
+            }
+            if gn == "Int" and gu != "" and wu == "" {
+                return "drop the unit with div(x, 1{gu})"
+            }
+            if gn == "Dec" and gu != "" and wu == "" {
+                return "drop the unit by dividing: x / 1.0{gu}"
+            }
+            if gn == wn and gu != wu {
+                return "units never convert on their own"
+            }
+            if wn == "Str" {
+                return "use \"\{x\}\" or str(x) to turn a value into text"
+            }
+            ""
+        }
+        _ because "only basic types convert" => ""
+    }
+}
+
+fn mix_hint(a: Ty, b: Ty) -> Str {
+    match (a, b) {
+        (Basic(xn, xu), Basic(yn, yu)) => {
+            if (xn == "Str") != (yn == "Str") {
+                return "Glass never turns values into text on its own; use \"\{x\}\" or str(x)"
+            }
+            if xn != yn and is_num(a) and is_num(b) {
+                return "Int and Dec never mix on their own; convert with dec(x) or round(x)"
+            }
+            if xu != yu {
+                if xu == "" or yu == "" {
+                    let u = xu + yu
+                    return "one side has unit {u} and the other has none; give it one with x * 1{u}"
+                }
+                return "{xu} and {yu} are different units, and units never convert on their own"
+            }
+            ""
+        }
+        _ because "only basic types get this hint" => ""
+    }
+}
