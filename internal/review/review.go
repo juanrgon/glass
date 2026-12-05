@@ -12,7 +12,7 @@ import (
 
 	"github.com/juanrgon/glass/internal/check"
 	"github.com/juanrgon/glass/internal/format"
-	"github.com/juanrgon/glass/internal/interp"
+	"github.com/juanrgon/glass/internal/compile"
 	"github.com/juanrgon/glass/internal/syntax"
 )
 
@@ -198,7 +198,7 @@ type fnAt struct {
 type exampleAt struct {
 	path   string
 	decl   *syntax.ExampleDecl
-	result *interp.ExampleResult
+	result *compile.ExampleResult
 }
 
 func load(files map[string]string, rep *Report, reportProblems bool) *version {
@@ -242,7 +242,11 @@ func load(files map[string]string, rep *Report, reportProblems bool) *version {
 			}
 			continue
 		}
-		for _, r := range interp.RunExamples(prog) {
+		results, err := compile.RunExamples(prog)
+		if err != nil && reportProblems {
+			rep.Problems = append(rep.Problems, Item{Text: err.Error()})
+		}
+		for _, r := range results {
 			r := r
 			key := p + ":" + r.Name
 			ex := v.examples[key]
@@ -812,7 +816,7 @@ func countVariantArms(v *version, variant string) int {
 }
 
 func compareExamples(rep *Report, old, cur *version, renames map[string]string) {
-	status := func(r *interp.ExampleResult) string {
+	status := func(r *compile.ExampleResult) string {
 		switch {
 		case r == nil:
 			return "did not run"

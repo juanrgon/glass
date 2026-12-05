@@ -6,16 +6,15 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/juanrgon/glass/internal/check"
+	"github.com/juanrgon/glass/internal/compile"
 	"github.com/juanrgon/glass/internal/format"
-	"github.com/juanrgon/glass/internal/interp"
 	"github.com/juanrgon/glass/internal/review"
 )
 
@@ -24,8 +23,12 @@ var version = "0.1.0-dev"
 
 const usage = `Glass is a programming language designed to be easy to review.
 
+Glass compiles to native binaries through Go, so building and running
+programs needs Go 1.22 or newer.
+
 Usage:
-  glass run <file.glass>          check a program and run its main function
+  glass run <file.glass> [args]   compile a program and run its main function
+  glass build [-o name] <file>    compile a program to a native binary
   glass check <files or folders>  check types, effects and rules without running
   glass test <files or folders>   run every example block
   glass fmt [-w] [-check] <files> print code in the standard layout
@@ -46,6 +49,8 @@ func main() {
 	switch cmd {
 	case "run":
 		code = runCmd(args)
+	case "build":
+		code = buildCmd(args)
 	case "check":
 		code = checkCmd(args)
 	case "test":
@@ -146,8 +151,8 @@ func plural(n int) string {
 }
 
 func runCmd(args []string) int {
-	if len(args) != 1 {
-		fmt.Fprintln(os.Stderr, "usage: glass run <file.glass>")
+	if len(args) < 1 {
+		fmt.Fprintln(os.Stderr, "usage: glass run <file.glass> [args...]")
 		return 2
 	}
 	prog, err := load(args[0])
@@ -155,28 +160,85 @@ func runCmd(args []string) int {
 		report(err)
 		return 1
 	}
-	client := &http.Client{Timeout: 15 * time.Second}
-	rt := &interp.Runtime{
-		Out: os.Stdout,
-		In:  os.Stdin,
-		HTTPGet: func(url string) (string, int, error) {
-			resp, err := client.Get(url)
-			if err != nil {
-				return "", 0, err
-			}
-			defer resp.Body.Close()
-			b, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
-			return string(b), resp.StatusCode, err
-		},
-		ReadFile:  readFile,
-		WriteFile: func(p, s string) error { return os.WriteFile(p, []byte(s), 0o644) },
-		Now:       func() int64 { return time.Now().UnixMilli() },
+	code, err := compile.Run(prog, args[1:], os.Stdin, os.Stdout, os.Stderr)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
 	}
-	if err := interp.Run(prog, rt); err != nil {
+	return code
+}
+
+func buildCmd(args []string) int {
+	fs := flag.NewFlagSet("build", flag.ExitOnError)
+	out := fs.String("o", "", "write the binary here (default: the file name without .glass)")
+	goDir := fs.String("go", "", "also write the generated Go module to this folder")
+	fs.Usage = func() {
+		fmt.Fprint(os.Stderr, "Usage: glass build [-o name] [-go folder] <file.glass>\n\nCompiles a program to a native binary. Needs Go 1.22 or newer.\n\n")
+		fs.PrintDefaults()
+	}
+	fs.Parse(args)
+	if fs.NArg() != 1 {
+		fs.Usage()
+		return 2
+	}
+	file := fs.Arg(0)
+	prog, err := load(file)
+	if err != nil {
+		report(err)
+		return 1
+	}
+	if *goDir != "" {
+		files, err := compile.Source(prog, compile.Program)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		for name, src := range files {
+			p := filepath.Join(*goDir, filepath.FromSlash(name))
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 1
+			}
+			if err := os.WriteFile(p, []byte(src), 0o644); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 1
+			}
+		}
+	}
+	bin, err := compile.Build(prog, compile.Program)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	dest := *out
+	if dest == "" {
+		dest = strings.TrimSuffix(filepath.Base(file), ".glass")
+		if runtime.GOOS == "windows" {
+			dest += ".exe"
+		}
+	}
+	if err := copyFile(bin, dest); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
 	return 0
+}
+
+func copyFile(from, to string) error {
+	src, err := os.Open(from)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	dst, err := os.OpenFile(to, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(dst, src); err != nil {
+		dst.Close()
+		return err
+	}
+	return dst.Close()
 }
 
 func checkCmd(args []string) int {
@@ -213,7 +275,12 @@ func testCmd(args []string) int {
 			fail++
 			continue
 		}
-		for _, r := range interp.RunExamples(prog) {
+		results, err := compile.RunExamples(prog)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			fail++
+		}
+		for _, r := range results {
 			if r.Pass {
 				pass++
 				fmt.Printf("PASS  %s: %s\n", f, r.Name)
