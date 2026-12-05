@@ -169,16 +169,17 @@ fn read_value(mut r: Reader) -> Json or Str {
             r.i = r.i + 1
             return ok(Json.Arr(items))
         }
-        while true {
+        var more = true
+        while more {
             let v = try read_value(mut r)
             push(mut items, v)
             skip_space(mut r)
             if peek(r) == "," {
                 r.i = r.i + 1
-                continue
+            } else {
+                try expect_char(mut r, "]")
+                more = false
             }
-            try expect_char(mut r, "]")
-            break
         }
         return ok(Json.Arr(items))
     }
@@ -190,7 +191,8 @@ fn read_value(mut r: Reader) -> Json or Str {
             r.i = r.i + 1
             return ok(Json.Obj(fields))
         }
-        while true {
+        var more = true
+        while more {
             let k = try read_text(mut r)
             try expect_char(mut r, ":")
             let v = try read_value(mut r)
@@ -198,10 +200,10 @@ fn read_value(mut r: Reader) -> Json or Str {
             skip_space(mut r)
             if peek(r) == "," {
                 r.i = r.i + 1
-                continue
+            } else {
+                try expect_char(mut r, "\}")
+                more = false
             }
-            try expect_char(mut r, "\}")
-            break
         }
         return ok(Json.Obj(fields))
     }
