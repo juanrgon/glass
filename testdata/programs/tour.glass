@@ -1,0 +1,138 @@
+// Every code sample in docs/language.md comes from this file.
+
+unit usd
+unit km
+
+type Book {
+    title: Str
+    pages: Int
+    price: Dec[usd]
+}
+
+enum Shape {
+    Circle(Int)
+    Rect(Int, Int)
+    Dot
+}
+
+enum LoadError {
+    Missing(Str)
+    BadNumber(Str)
+}
+
+fn area(s: Shape) -> Int {
+    match s {
+        Circle(r) => 3 * r * r
+        Rect(w, h) => w * h
+        Dot => 0
+    }
+}
+
+fn first_word(text: Str) -> Str or LoadError {
+    let words = split(trim(text), " ")
+    if words[0] == "" {
+        return err(LoadError.Missing("no words"))
+    }
+    ok(words[0])
+}
+
+fn read_count(text: Str) -> Int or LoadError {
+    let word = try first_word(text)
+    let n = try parse_int(word) else LoadError.BadNumber(word)
+    ok(n)
+}
+
+fn add_tax(mut prices: List[Dec[usd]], rate: Dec) {
+    for i in 0..len(prices) {
+        prices[i] = prices[i] + prices[i] * rate
+    }
+}
+
+fn read_config() -> Str or IoError
+    uses fs.read(config/)
+{
+    read_file("config/app.txt")
+}
+
+fn percent(part: Int, whole: Int) -> Dec
+    needs whole > 0
+    gives result >= 0.0
+{
+    dec(part) * 100.0 / dec(whole)
+}
+
+fn describe(s: Shape) -> Str {
+    match s {
+        Dot => "a dot"
+        _ because "only dots get a name" => "a shape"
+    }
+}
+
+fn longest(books: List[Book]) -> List[Str] {
+    let big = filter(books, fn(b: Book) -> Bool { b.pages > 300 })
+    map(big, fn(b: Book) -> Str { b.title })
+}
+
+fn main()
+    uses console
+{
+    let trip = 12km + 3km
+    print("trip: {trip}")
+    var books: List[Book] = []
+    push(mut books, Book(title: "Dune", pages: 412, price: 9.99usd))
+    push(mut books, Book(title: "Holes", pages: 233, price: 7.50usd))
+    print(longest(books))
+}
+
+example "values" {
+    let n = 42
+    let price = 19.99usd
+    let name = "Ada"
+    let ready = true
+    let nums = [1, 2, 3]
+    expect "{name} has {len(nums)} items" == "Ada has 3 items"
+    expect price * 2.0 == 39.98usd
+    expect n > 0 and ready
+}
+
+example "records and enums" {
+    let book = Book(title: "Dune", pages: 412, price: 9.99usd)
+    let sale = book with (price: 5.00usd)
+    expect sale.price == 5.00usd
+    expect book.price == 9.99usd
+    expect area(Shape.Rect(2, 3)) == 6
+}
+
+example "errors are values" {
+    expect read_count("12 apples") == ok(12)
+    expect read_count("   ") == err(LoadError.Missing("no words"))
+    expect read_count("many apples") == err(LoadError.BadNumber("many"))
+}
+
+example "mut is visible at the call" {
+    var prices = [10.00usd, 20.00usd]
+    add_tax(mut prices, 0.10)
+    expect prices == [11.00usd, 22.00usd]
+}
+
+example "contracts" {
+    expect percent(1, 4) == 25.0
+}
+
+example "lambdas" {
+    let books = [
+        Book(title: "Dune", pages: 412, price: 9.99usd),
+        Book(title: "Holes", pages: 233, price: 7.50usd),
+    ]
+    expect longest(books) == ["Dune"]
+    expect describe(Shape.Circle(1)) == "a shape"
+}
+
+example "files are not available in examples" {
+    match read_config() {
+        ok(text) => panic("expected an error, got {text}")
+        err(e) => {
+            expect e == IoError.Denied("files are not available here")
+        }
+    }
+}

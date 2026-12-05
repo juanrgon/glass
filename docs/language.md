@@ -1,0 +1,334 @@
+# The Glass language
+
+This guide covers the whole language. Every code sample here is copied
+from [testdata/programs/tour.glass](../testdata/programs/tour.glass),
+which runs as part of the test suite, so the samples stay correct.
+
+## A program
+
+A program is one `.glass` file with a `main` function. Run it with
+`glass run file.glass`.
+
+```glass
+fn main()
+    uses console
+{
+    let trip = 12km + 3km
+    print("trip: {trip}")
+    var books: List[Book] = []
+    push(mut books, Book(title: "Dune", pages: 412, price: 9.99usd))
+    push(mut books, Book(title: "Holes", pages: 233, price: 7.50usd))
+    print(longest(books))
+}
+```
+
+`main` prints, so it says `uses console`. More on that below.
+
+## Values
+
+```glass
+    let n = 42
+    let price = 19.99usd
+    let name = "Ada"
+    let ready = true
+    let nums = [1, 2, 3]
+```
+
+The basic types are:
+
+| Type   | Example          | Notes                                        |
+| ------ | ---------------- | -------------------------------------------- |
+| `Int`  | `42`, `1_000`    | whole numbers; overflow is an error          |
+| `Dec`  | `0.10`, `19.99`  | exact decimals, never floats                 |
+| `Str`  | `"hi {name}"`    | text; `{expr}` puts a value inside           |
+| `Bool` | `true`, `false`  | the only thing `if` and `while` accept       |
+| `List[T]` | `[1, 2, 3]`   | ordered values of one type                   |
+| `()`   |                  | "nothing", returned by functions with no result |
+
+Glass has no floats and no `null`. Nothing converts on its own: use
+`str(n)`, `dec(n)`, `round(d)` and `parse_int(s)` when you mean it.
+
+`/` works on `Dec` but not on `Int`, because integer division hides
+rounding. Use `div(a, b)` to round down on purpose, or `dec(a) / dec(b)`.
+
+## Units
+
+A unit is part of a number's type.
+
+```glass
+unit usd
+unit km
+```
+
+`12km + 3km` is `15km`. `5usd + 3km` and `5usd + 3` are errors. Multiplying
+by a plain number keeps the unit:
+
+```glass
+    expect price * 2.0 == 39.98usd
+```
+
+Write a unit in a type as `Int[km]` or `Dec[usd]`.
+
+## Names that change and names that don't
+
+`let` names never change. `var` names can.
+
+A function that changes an argument marks the parameter `mut`. Every call
+must say `mut` too, so a reader can see the change without opening the
+function:
+
+```glass
+fn add_tax(mut prices: List[Dec[usd]], rate: Dec) {
+    for i in 0..len(prices) {
+        prices[i] = prices[i] + prices[i] * rate
+    }
+}
+```
+
+```glass
+    var prices = [10.00usd, 20.00usd]
+    add_tax(mut prices, 0.10)
+```
+
+Records and lists are values. Assigning one to another name makes a copy,
+so a change through one name never shows up through another.
+
+A name can't be declared twice in places that can see each other. Inside
+a function, a name means one thing.
+
+## Records
+
+```glass
+type Book {
+    title: Str
+    pages: Int
+    price: Dec[usd]
+}
+```
+
+Build a record with field names, and make a changed copy with `with`:
+
+```glass
+    let book = Book(title: "Dune", pages: 412, price: 9.99usd)
+    let sale = book with (price: 5.00usd)
+```
+
+`book` keeps its old price.
+
+## Enums and match
+
+An enum is a value that is one of several cases. A case can carry values.
+
+```glass
+enum Shape {
+    Circle(Int)
+    Rect(Int, Int)
+    Dot
+}
+```
+
+In code you name the enum, like `Shape.Rect(2, 3)`. In a `match`, you
+write the case alone:
+
+```glass
+fn area(s: Shape) -> Int {
+    match s {
+        Circle(r) => 3 * r * r
+        Rect(w, h) => w * h
+        Dot => 0
+    }
+}
+```
+
+A `match` must handle every case. When someone adds a case to `Shape`,
+every `match` that misses it stops compiling, so the reviewer sees each
+place that needs a decision.
+
+A catch-all `_` hides future cases, so it needs a reason:
+
+```glass
+        _ because "only dots get a name" => "a shape"
+```
+
+## Functions
+
+```glass
+fn longest(books: List[Book]) -> List[Str] {
+    let big = filter(books, fn(b: Book) -> Bool { b.pages > 300 })
+    map(big, fn(b: Book) -> Str { b.title })
+}
+```
+
+The last expression in a block is its value. `return` leaves early.
+
+`fn(...) -> T { ... }` makes an anonymous function. Anonymous functions
+can read names around them but can't change them, and can't use effects.
+
+Run `glass builtins` to see the built-in functions.
+
+## Errors
+
+A function that can fail returns `T or E`. `ok(x)` is success and
+`err(e)` is failure.
+
+```glass
+enum LoadError {
+    Missing(Str)
+    BadNumber(Str)
+}
+```
+
+```glass
+fn first_word(text: Str) -> Str or LoadError {
+    let words = split(trim(text), " ")
+    if words[0] == "" {
+        return err(LoadError.Missing("no words"))
+    }
+    ok(words[0])
+}
+```
+
+`try` unwraps a success or returns the error right away. `try ... else`
+turns one kind of error into another:
+
+```glass
+fn read_count(text: Str) -> Int or LoadError {
+    let word = try first_word(text)
+    let n = try parse_int(word) else LoadError.BadNumber(word)
+    ok(n)
+}
+```
+
+Every `try` is a place the function can return early, and you can see
+each one. A result that can fail can't be ignored: use it, `try` it, or
+`match` on it.
+
+The built-in errors are `IoError`, `NetError`, `ParseError` and
+`DbError`.
+
+## Effects
+
+A function lists what it can touch outside itself with `uses`:
+
+```glass
+fn read_config() -> Str or IoError
+    uses fs.read(config/)
+{
+    read_file("config/app.txt")
+}
+```
+
+The effects are:
+
+| Effect       | Allows                        | Narrow it like        |
+| ------------ | ----------------------------- | --------------------- |
+| `console`    | printing and reading input    |                       |
+| `clock`      | reading the time              |                       |
+| `random`     | random numbers                |                       |
+| `fs.read`    | reading files                 | `fs.read(config/)`    |
+| `fs.write`   | writing files                 | `fs.write(out/)`      |
+| `net`        | network requests              | `net(api.stripe.com)` |
+| `db.read`    | reading the database          | `db.read(orders)`     |
+| `db.write`   | writing the database          | `db.write(orders)`    |
+
+The rules:
+
+- The list must be exact. A missing effect is an error, and so is one
+  that isn't used.
+- Calling a function uses its effects too, so they show up in every
+  caller's signature, all the way up to `main`.
+- Narrowed effects are checked again at runtime. If `read_config` built
+  a path outside `config/`, the program would stop before reading it.
+- Functions with effects can't be passed as values, and anonymous
+  functions can't use effects.
+- `needs` and `gives` can't use effects. Examples can, but they run in a
+  sandbox (see below).
+
+## Contracts
+
+`needs` says what must be true when a function is called. `gives` says
+what the function promises about its result, which is named `result`.
+
+```glass
+fn percent(part: Int, whole: Int) -> Dec
+    needs whole > 0
+    gives result >= 0.0
+{
+    dec(part) * 100.0 / dec(whole)
+}
+```
+
+Both are checked on every call. When one fails, the error shows the
+values involved, like `whole is 0`.
+
+For a function that returns `T or E`, `gives` can match the result:
+`gives ok(paid) => paid.status == Status.Paid`.
+
+## Examples
+
+An `example` is a test that sits next to the code.
+
+```glass
+example "errors are values" {
+    expect read_count("12 apples") == ok(12)
+    expect read_count("   ") == err(LoadError.Missing("no words"))
+    expect read_count("many apples") == err(LoadError.BadNumber("many"))
+}
+```
+
+`glass test` runs them. When an `expect` fails, it shows both sides.
+
+Examples run in a sandbox, so they give the same answer every time:
+
+- network calls return `NetError.Offline`
+- file calls return `IoError.Denied`
+- the clock reads 0
+- random numbers come from a fixed seed
+- the database starts empty
+
+```glass
+example "files are not available in examples" {
+    match read_config() {
+        ok(text) => panic("expected an error, got {text}")
+        err(e) => {
+            expect e == IoError.Denied("files are not available here")
+        }
+    }
+}
+```
+
+## Modules
+
+Other `.glass` files in the same folder are modules. Import names one by
+one:
+
+```text
+use money.{usd, cents}
+```
+
+`use money.*` is an error, so you can always tell where a name came
+from.
+
+## Formatting
+
+`glass fmt` prints code in one standard layout: 4-space indents, long
+argument lists split one per line, comments kept. Because of this,
+`glass review` can tell when a change is only formatting.
+
+## Review
+
+`glass review base head` compares two git revisions and reports, in
+order:
+
+1. **Problems**: code that no longer checks.
+2. **Reach**: effects that were added or removed.
+3. **Signatures**: functions added, removed, or with new parameter or
+   return types.
+4. **Types**: records and enums that changed.
+5. **Examples**: examples that changed or now fail.
+6. **Behavior**: function bodies that changed. Read these closely.
+7. **Safe**: changes that can't change behavior, like renamed local
+   names, renamed functions with the same code, and formatting.
+
+See the [README](../README.md#what-a-review-looks-like) for sample
+output.

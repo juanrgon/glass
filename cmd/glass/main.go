@@ -121,17 +121,21 @@ func glassFiles(args []string) ([]string, error) {
 	return out, nil
 }
 
-func report(err error) {
+func report(err error) { fmt.Fprint(os.Stderr, errorText(err)) }
+
+// errorText formats load and check errors the way glass check prints them.
+func errorText(err error) string {
 	var errs check.Errors
 	if errors.As(err, &errs) {
+		var sb strings.Builder
 		for _, e := range errs {
-			fmt.Fprintln(os.Stderr, e)
+			sb.WriteString(e.Error() + "\n")
 		}
 		n := len(errs)
-		fmt.Fprintf(os.Stderr, "\n%d error%s\n", n, plural(n))
-		return
+		fmt.Fprintf(&sb, "\n%d error%s\n", n, plural(n))
+		return sb.String()
 	}
-	fmt.Fprintln(os.Stderr, err)
+	return err.Error() + "\n"
 }
 
 func plural(n int) string {
