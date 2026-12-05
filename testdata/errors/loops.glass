@@ -1,0 +1,19 @@
+fn outside() -> Int {
+    break // ERROR "break only works inside a for or while loop"
+}
+
+fn after_loop(xs: List[Int]) -> Int {
+    for x in xs {
+        let y = x
+    }
+    continue // ERROR "continue only works inside a for or while loop"
+}
+
+fn in_lambda(xs: List[Int]) -> List[Int] {
+    for x in xs {
+        let ys = map(xs, fn(n: Int) -> Int {
+            break // ERROR "an anonymous function cannot leave the loop around it"
+        })
+    }
+    xs
+}

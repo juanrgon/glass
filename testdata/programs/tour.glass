@@ -100,6 +100,18 @@ fn price_of(books: List[Book], title: Str) -> Str {
     }
 }
 
+fn first_long(books: List[Book]) -> Str {
+    var title = "none"
+    for b in books {
+        if b.pages < 300 {
+            continue
+        }
+        title = b.title
+        break
+    }
+    title
+}
+
 fn count_titles(books: List[Book]) -> Map[Str, Int] {
     var counts: Map[Str, Int] = [:]
     for b in books {
@@ -165,6 +177,13 @@ example "lambdas" {
     ]
     expect longest(books) == ["Dune"]
     expect describe(Shape.Circle(1)) == "a shape"
+}
+
+example "loops" {
+    let holes = Book(title: "Holes", pages: 233, price: 7.50usd)
+    let dune = Book(title: "Dune", pages: 412, price: 9.99usd)
+    expect first_long([holes, dune, dune]) == "Dune"
+    expect first_long([holes]) == "none"
 }
 
 example "dot calls" {

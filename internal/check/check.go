@@ -50,6 +50,7 @@ type fnCtx struct {
 	contract bool
 	scopes   []map[string]*varInfo
 	missing  map[string]bool // effect kinds reported as missing
+	loops    int             // loops around the statement being checked
 }
 
 type checker struct {
@@ -792,11 +793,29 @@ func (c *checker) stmt(s syntax.Stmt) bool {
 		}
 		c.push()
 		c.define(s.Name, elem, false, s.Start)
+		c.fn.loops++
 		c.block(s.Body, nil)
+		c.fn.loops--
 		c.pop()
 	case *syntax.WhileStmt:
 		c.cond(s.Cond, "while")
+		c.fn.loops++
 		c.block(s.Body, nil)
+		c.fn.loops--
+	case *syntax.BreakStmt, *syntax.ContinueStmt:
+		word := "break"
+		if _, ok := s.(*syntax.ContinueStmt); ok {
+			word = "continue"
+		}
+		start, _ := s.Span()
+		if c.fn.loops == 0 {
+			hint := ""
+			if c.fn.parent != nil {
+				hint = "an anonymous function cannot leave the loop around it; use a for loop instead of map or filter"
+			}
+			c.errorf(start, hint, "%s only works inside a for or while loop", word)
+		}
+		return true
 	case *syntax.ExpectStmt:
 		if !c.fn.example {
 			c.errorf(s.Start, "use needs or gives for checks inside functions", "expect only works inside example blocks")

@@ -51,6 +51,27 @@ type fnGen struct {
 	// subst gives the type arguments of the generic function instance
 	// being written. Every checked type passes through it.
 	subst map[*check.TypeVar]check.Type
+
+	// loops holds the Go labels of the loops around the current statement,
+	// innermost last. Every loop is labeled because a Glass break may sit
+	// inside generated code that Go would take as its own target.
+	loops []string
+}
+
+// loop writes a labeled Go for statement around body. head is the for
+// clause, like "for {". The body ends with a continue so Go sees the
+// label used even when the Glass code has no break or continue.
+func (f *fnGen) loop(head string, body func()) {
+	label := "L" + f.tmp()
+	f.emit("%s:", label)
+	f.emit("%s", head)
+	f.ind++
+	f.loops = append(f.loops, label)
+	body()
+	f.loops = f.loops[:len(f.loops)-1]
+	f.emit("continue %s", label)
+	f.ind--
+	f.emit("}")
 }
 
 func (g *gen) newFn(mod *check.Module, buf *strings.Builder, ind int, subst map[*check.TypeVar]check.Type) *fnGen {
@@ -418,18 +439,26 @@ func (f *fnGen) stmt(s syntax.Stmt) {
 	case *syntax.ForStmt:
 		f.forStmt(s)
 	case *syntax.WhileStmt:
-		f.emit("for {")
-		f.ind++
-		c := f.expr(s.Cond, check.Bool)
-		if c != never {
-			f.emit("if !(%s) {", c)
-			f.emit("\tbreak")
-			f.emit("}")
-			f.emit("rt.Step(%s)", f.pos(s.Start))
-			f.blockStmts(s.Body)
+		f.loop("for {", func() {
+			c := f.expr(s.Cond, check.Bool)
+			if c != never {
+				f.emit("if !(%s) {", c)
+				f.emit("\tbreak")
+				f.emit("}")
+				f.emit("rt.Step(%s)", f.pos(s.Start))
+				f.blockStmts(s.Body)
+			}
+		})
+	case *syntax.BreakStmt, *syntax.ContinueStmt:
+		if len(f.loops) == 0 {
+			f.g.fail("compile: %T outside a loop", s)
+			return
 		}
-		f.ind--
-		f.emit("}")
+		word := "break"
+		if _, ok := s.(*syntax.ContinueStmt); ok {
+			word = "continue"
+		}
+		f.emit("%s %s", word, f.loops[len(f.loops)-1])
 	case *syntax.ExpectStmt:
 		c := f.expr(s.Cond, check.Bool)
 		if c == never {
@@ -477,12 +506,16 @@ func (f *fnGen) forStmt(s *syntax.ForStmt) {
 		if xs == never {
 			return
 		}
-		f.emit("for _, _it := range (%s).Items() {", xs)
-		f.ind++
 		f.push()
-		l := f.define(s.Name, lst.Elem, false)
-		f.emit("%s := _it", l.goName)
-		f.emit("_ = %s", l.goName)
+		f.loop(fmt.Sprintf("for _, _it := range (%s).Items() {", xs), func() {
+			l := f.define(s.Name, lst.Elem, false)
+			f.emit("%s := _it", l.goName)
+			f.emit("_ = %s", l.goName)
+			f.emit("rt.Step(%s)", f.pos(s.Start))
+			f.blockStmts(s.Body)
+		})
+		f.pop()
+		return
 	} else {
 		var lo, hi string
 		if r, ok := s.Iter.(*syntax.Binary); ok && r.Op == ".." {
@@ -503,15 +536,13 @@ func (f *fnGen) forStmt(s *syntax.ForStmt) {
 		}
 		f.push()
 		l := f.define(s.Name, check.IntType, false)
-		f.emit("for %s := %s; %s < %s; %s++ {", l.goName, lo, l.goName, hi, l.goName)
-		f.ind++
-		f.emit("_ = %s", l.goName)
+		f.loop(fmt.Sprintf("for %s := %s; %s < %s; %s++ {", l.goName, lo, l.goName, hi, l.goName), func() {
+			f.emit("_ = %s", l.goName)
+			f.emit("rt.Step(%s)", f.pos(s.Start))
+			f.blockStmts(s.Body)
+		})
+		f.pop()
 	}
-	f.emit("rt.Step(%s)", f.pos(s.Start))
-	f.blockStmts(s.Body)
-	f.pop()
-	f.ind--
-	f.emit("}")
 }
 
 func (f *fnGen) assign(s *syntax.AssignStmt) {

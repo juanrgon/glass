@@ -90,6 +90,7 @@ type Comment struct {
 var keywords = map[string]bool{
 	"fn": true, "let": true, "var": true, "if": true, "else": true,
 	"match": true, "for": true, "in": true, "while": true, "return": true,
+	"break": true, "continue": true,
 	"true": true, "false": true, "and": true, "or": true, "not": true,
 	"type": true, "enum": true, "unit": true, "use": true, "uses": true,
 	"needs": true, "gives": true, "example": true, "expect": true,
