@@ -75,9 +75,9 @@ func Check(prog *Program) Errors {
 		for _, d := range m.File.Decls {
 			switch d := d.(type) {
 			case *syntax.TypeDecl:
-				c.defineType(d.Name, &Record{Name: d.Name, Decl: d}, d.Start)
+				c.defineType(d.Name, &Record{Name: d.Name, Decl: d, Module: m.Name}, d.Start)
 			case *syntax.EnumDecl:
-				c.defineType(d.Name, &Enum{Name: d.Name, Decl: d}, d.Start)
+				c.defineType(d.Name, &Enum{Name: d.Name, Decl: d, Module: m.Name}, d.Start)
 			case *syntax.UnitDecl:
 				if m.units[d.Name] {
 					c.errorf(d.Start, "", "unit %s is declared twice", d.Name)
@@ -543,6 +543,10 @@ func (c *checker) stmt(s syntax.Stmt) bool {
 		if isNever(t) || isBasic(t, "()") {
 			c.errorf(s.Start, "", "%s would have no value", s.Name)
 		}
+		if c.prog.lets == nil {
+			c.prog.lets = map[*syntax.LetStmt]Type{}
+		}
+		c.prog.lets[s] = t
 		c.define(s.Name, t, s.Var, s.Start)
 	case *syntax.AssignStmt:
 		c.assign(s)

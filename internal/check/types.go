@@ -35,6 +35,7 @@ type Record struct {
 	Name   string
 	Fields []RecField
 	Decl   *syntax.TypeDecl
+	Module string
 }
 
 // RecField is one field of a record.
@@ -60,6 +61,7 @@ type Enum struct {
 	Name     string
 	Variants []EnumVariant
 	Decl     *syntax.EnumDecl
+	Module   string
 }
 
 // EnumVariant is one variant of an enum.
@@ -236,3 +238,11 @@ func merge(a, b Type) (Type, bool) {
 	}
 	return a, same(a, b)
 }
+
+// Map is Map[K, V].
+type Map struct{ Key, Val Type }
+
+func (m *Map) String() string { return "Map[" + typeStr(m.Key) + ", " + typeStr(m.Val) + "]" }
+
+// ReprName is the name used when printing a value of the enum.
+func (e *Enum) ReprName() string { return e.Name }
