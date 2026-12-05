@@ -25,6 +25,10 @@
       "pass": true
     },
     {
+      "name": "record patterns and guards",
+      "pass": true
+    },
+    {
       "name": "loops",
       "pass": true
     },

@@ -723,6 +723,10 @@ func (p *printer) expr(e syntax.Expr, min int) {
 			p.leading(arm.Pos.Line, true)
 			p.writeIndent()
 			p.pattern(arm.Pat)
+			if arm.Guard != nil {
+				p.w(" if ")
+				p.expr(arm.Guard, 0)
+			}
 			if arm.Because != "" {
 				p.w(" because " + quote(arm.Because))
 			}
@@ -879,6 +883,16 @@ func (p *printer) pattern(pat syntax.Pattern) {
 				p.w(", ")
 			}
 			p.pattern(a)
+		}
+		p.w(")")
+	case *syntax.RecordPat:
+		p.w(pt.Name + "(")
+		for i, f := range pt.Fields {
+			if i > 0 {
+				p.w(", ")
+			}
+			p.w(f.Name + ": ")
+			p.pattern(f.Pat)
 		}
 		p.w(")")
 	case *syntax.LitPat:

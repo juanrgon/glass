@@ -334,6 +334,7 @@ type If struct {
 // MatchArm is one arm of a match.
 type MatchArm struct {
 	Pat     Pattern
+	Guard   Expr   // optional: the arm fits only when this is true
 	Because string // reason given for a catch-all arm
 	Body    Expr
 	Pos     Pos
@@ -447,6 +448,22 @@ type TuplePat struct {
 	Elems []Pattern
 }
 
+// RecordPat looks inside a record by field name: Book(pages: p). Fields
+// it does not name can hold anything.
+type RecordPat struct {
+	at
+	Name   string
+	Fields []FieldPat
+}
+
+// FieldPat is one field: pattern pair in a RecordPat.
+type FieldPat struct {
+	Name string
+	Pat  Pattern
+	Pos  Pos
+}
+
+func (*RecordPat) patNode()  {}
 func (*TuplePat) patNode()   {}
 func (*WildPat) patNode()    {}
 func (*BindPat) patNode()    {}

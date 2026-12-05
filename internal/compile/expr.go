@@ -1145,6 +1145,12 @@ func (f *fnGen) pattern(p syntax.Pattern, x string, t check.Type, conds *[]strin
 		for k, e := range p.Elems {
 			f.pattern(e, fmt.Sprintf("%s.F%d", x, k), tt.Elems[k], conds, binds)
 		}
+	case *syntax.RecordPat:
+		rt := t.(*check.Record)
+		for _, fp := range p.Fields {
+			ft, _ := rt.Field(fp.Name)
+			f.pattern(fp.Pat, x+".F_"+fp.Name, ft.Type, conds, binds)
+		}
 	case *syntax.VariantPat:
 		switch tt := t.(type) {
 		case *check.Result:
@@ -1186,6 +1192,11 @@ func (f *fnGen) match(e *syntax.Match, want check.Type) string {
 		t = raw
 	}
 	tmp := f.valueTemp(t)
+	for _, arm := range e.Arms {
+		if arm.Guard != nil {
+			return f.guardedMatch(e, subj, st, tmp, t)
+		}
+	}
 	for i, arm := range e.Arms {
 		var conds []string
 		var binds []bind
@@ -1203,6 +1214,41 @@ func (f *fnGen) match(e *syntax.Match, want check.Type) string {
 		f.ind--
 	}
 	f.emit("} else {")
+	f.emit("\trt.Fail(%s, nil, \"no match arm fits %%s\", %s(%s))", f.pos(e.P), f.g.reprFn(st), subj)
+	f.emit("}")
+	return f.result(tmp, t)
+}
+
+// guardedMatch compiles a match with guards. An arm whose pattern fits
+// but whose guard is false falls through to the next arm, so each arm is
+// its own if, and a flag records whether one has run.
+func (f *fnGen) guardedMatch(e *syntax.Match, subj string, st check.Type, tmp string, t check.Type) string {
+	done := f.tmp()
+	f.emit("%s := false", done)
+	for _, arm := range e.Arms {
+		var conds []string
+		var binds []bind
+		f.pattern(arm.Pat, subj, st, &conds, &binds)
+		f.emit("if !%s && %s {", done, joinConds(conds))
+		f.ind++
+		f.push()
+		f.bindAll(binds)
+		if arm.Guard != nil {
+			g := f.expr(arm.Guard, check.Bool)
+			f.emit("if %s {", g)
+			f.ind++
+		}
+		f.emit("%s = true", done)
+		f.assignTo(tmp, func() string { return f.expr(arm.Body, t) })
+		if arm.Guard != nil {
+			f.ind--
+			f.emit("}")
+		}
+		f.pop()
+		f.ind--
+		f.emit("}")
+	}
+	f.emit("if !%s {", done)
 	f.emit("\trt.Fail(%s, nil, \"no match arm fits %%s\", %s(%s))", f.pos(e.P), f.g.reprFn(st), subj)
 	f.emit("}")
 	return f.result(tmp, t)

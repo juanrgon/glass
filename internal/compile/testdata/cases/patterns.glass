@@ -1,0 +1,90 @@
+type Point {
+    x: Int
+    y: Int
+}
+
+type Box[T] {
+    label: Str
+    item: T
+}
+
+enum Reading {
+    Temp(Int)
+    Missing
+}
+
+fn quadrant(p: Point) -> Str {
+    match p {
+        Point(x: 0, y: 0) => "origin"
+        Point(x: 0) => "on the y axis"
+        Point(y: 0) => "on the x axis"
+        Point(x: x, y: y) if x > 0 and y > 0 => "top right"
+        _ => "somewhere else"
+    }
+}
+
+fn sign(n: Int) -> Str {
+    match n {
+        0 => "zero"
+        k if k < 0 => "negative"
+        _ => "positive"
+    }
+}
+
+fn feel(r: Reading) -> Str {
+    match r {
+        Temp(t) if t >= 30 => "hot"
+        Temp(t) if t <= 5 => "cold"
+        Temp(_) => "mild"
+        Missing => "unknown"
+    }
+}
+
+fn label_of(b: Box[Option[Int]]) -> Str {
+    match b {
+        Box(item: Some(n), label: l) => "{l}: {n}"
+        Box(label: l) => "{l}: empty"
+    }
+}
+
+fn first_big(xs: List[Int]) -> Int {
+    var found = 0
+    for x in xs {
+        let fits = match x {
+            n if n > 10 => true
+            _ => false
+        }
+        if fits {
+            found = x
+            break
+        }
+    }
+    found
+}
+
+example "record patterns look inside by field name" {
+    expect quadrant(Point(x: 0, y: 0)) == "origin"
+    expect quadrant(Point(x: 0, y: 4)) == "on the y axis"
+    expect quadrant(Point(x: 3, y: 0)) == "on the x axis"
+    expect quadrant(Point(x: 2, y: 2)) == "top right"
+    expect quadrant(Point(x: -2, y: 2)) == "somewhere else"
+    expect label_of(Box(label: "jar", item: Option.Some(3))) == "jar: 3"
+    expect label_of(Box(label: "jar", item: Option.None)) == "jar: empty"
+}
+
+example "guards fall through to the next arm" {
+    expect sign(0) == "zero"
+    expect sign(-4) == "negative"
+    expect sign(9) == "positive"
+    expect feel(Reading.Temp(35)) == "hot"
+    expect feel(Reading.Temp(2)) == "cold"
+    expect feel(Reading.Temp(20)) == "mild"
+    expect feel(Reading.Missing) == "unknown"
+    expect first_big([3, 12, 40]) == 12
+}
+
+fn main()
+    uses console
+{
+    print(quadrant(Point(x: 5, y: -1)))
+}
