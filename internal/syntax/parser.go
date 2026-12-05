@@ -533,6 +533,16 @@ func (p *parser) stmt() Stmt {
 		}
 		rs.Start, rs.End = start, p.prevEnd
 		s = rs
+	case p.is("break"):
+		p.next()
+		bs := &BreakStmt{}
+		bs.Start, bs.End = start, p.prevEnd
+		s = bs
+	case p.is("continue"):
+		p.next()
+		cs := &ContinueStmt{}
+		cs.Start, cs.End = start, p.prevEnd
+		s = cs
 	case p.is("for"):
 		p.next()
 		name := p.ident()

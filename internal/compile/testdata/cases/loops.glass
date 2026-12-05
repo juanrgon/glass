@@ -1,0 +1,112 @@
+enum Step {
+    Skip
+    Stop
+    Keep(Int)
+}
+
+fn first_negative(xs: List[Int]) -> Option[Int] {
+    var found: Option[Int] = Option.None
+    for x in xs {
+        if x < 0 {
+            found = Option.Some(x)
+            break
+        }
+    }
+    found
+}
+
+fn sum_odds(n: Int) -> Int {
+    var total = 0
+    for i in 0..n {
+        if i % 2 == 0 {
+            continue
+        }
+        total = total + i
+    }
+    total
+}
+
+fn run(steps: List[Step]) -> List[Int] {
+    var out: List[Int] = []
+    for s in steps {
+        match s {
+            Skip => {
+                continue
+            }
+            Stop => {
+                break
+            }
+            Keep(n) => push(mut out, n)
+        }
+    }
+    out
+}
+
+fn grid_find(grid: List[List[Int]], want: Int) -> Int {
+    var hits = 0
+    for row in grid {
+        for x in row {
+            if x == want {
+                hits = hits + 1
+                break
+            }
+        }
+    }
+    hits
+}
+
+fn count_down(n: Int) -> List[Int] {
+    var i = n
+    var out: List[Int] = []
+    while true {
+        i = i - 1
+        if i < 0 {
+            break
+        }
+        if i == 2 {
+            continue
+        }
+        push(mut out, i)
+    }
+    out
+}
+
+fn labels(xs: List[Int]) -> List[Str] {
+    var out: List[Str] = []
+    for x in xs {
+        let label = if x > 100 {
+            break
+        } else if x < 0 {
+            continue
+        } else {
+            str(x)
+        }
+        push(mut out, label)
+    }
+    out
+}
+
+example "break leaves the loop" {
+    expect first_negative([3, -1, -2]) == Option.Some(-1)
+    expect first_negative([1, 2]) == Option.None
+    expect count_down(5) == [4, 3, 1, 0]
+}
+
+example "continue skips the rest of one round" {
+    expect sum_odds(10) == 25
+}
+
+example "break and continue inside match and nested loops" {
+    expect run([Step.Keep(1), Step.Skip, Step.Keep(2), Step.Stop, Step.Keep(3)]) == [1, 2]
+    expect grid_find([[1, 2, 2], [2, 2], [3]], 2) == 2
+}
+
+example "break and continue inside an if that gives a value" {
+    expect labels([1, -5, 2, 500, 3]) == ["1", "2"]
+}
+
+fn main()
+    uses console
+{
+    print(sum_odds(100))
+}

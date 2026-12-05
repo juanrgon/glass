@@ -502,6 +502,10 @@ func (p *printer) stmt(s syntax.Stmt) {
 		p.expr(s.Target, 0)
 		p.w(" = ")
 		p.expr(s.Value, 0)
+	case *syntax.BreakStmt:
+		p.w("break")
+	case *syntax.ContinueStmt:
+		p.w("continue")
 	case *syntax.ReturnStmt:
 		p.w("return")
 		if s.Value != nil {

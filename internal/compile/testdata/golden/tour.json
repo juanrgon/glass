@@ -25,6 +25,10 @@
       "pass": true
     },
     {
+      "name": "loops",
+      "pass": true
+    },
+    {
       "name": "dot calls",
       "pass": true
     },

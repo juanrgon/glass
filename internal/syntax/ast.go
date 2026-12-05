@@ -167,6 +167,12 @@ type ReturnStmt struct {
 	Value Expr // may be nil
 }
 
+// BreakStmt leaves the innermost loop.
+type BreakStmt struct{ span }
+
+// ContinueStmt starts the next round of the innermost loop.
+type ContinueStmt struct{ span }
+
 // ForStmt loops over a list or range.
 type ForStmt struct {
 	span
@@ -195,13 +201,15 @@ type ExprStmt struct {
 	X Expr
 }
 
-func (*LetStmt) stmtNode()    {}
-func (*AssignStmt) stmtNode() {}
-func (*ReturnStmt) stmtNode() {}
-func (*ForStmt) stmtNode()    {}
-func (*WhileStmt) stmtNode()  {}
-func (*ExpectStmt) stmtNode() {}
-func (*ExprStmt) stmtNode()   {}
+func (*LetStmt) stmtNode()      {}
+func (*AssignStmt) stmtNode()   {}
+func (*ReturnStmt) stmtNode()   {}
+func (*BreakStmt) stmtNode()    {}
+func (*ContinueStmt) stmtNode() {}
+func (*ForStmt) stmtNode()      {}
+func (*WhileStmt) stmtNode()    {}
+func (*ExpectStmt) stmtNode()   {}
+func (*ExprStmt) stmtNode()     {}
 
 // Expr is an expression.
 type Expr interface {

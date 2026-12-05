@@ -97,6 +97,31 @@ so a change through one name never shows up through another.
 A name can't be declared twice in places that can see each other. Inside
 a function, a name means one thing.
 
+## Loops
+
+`for x in xs` runs once for each item of a list, and `for i in 0..n`
+counts from `0` up to but not including `n`. `while cond { ... }` runs
+while `cond` is true.
+
+`break` leaves the loop. `continue` skips to the next round:
+
+```glass
+fn first_long(books: List[Book]) -> Str {
+    var title = "none"
+    for b in books {
+        if b.pages < 300 {
+            continue
+        }
+        title = b.title
+        break
+    }
+    title
+}
+```
+
+Both work on the innermost loop. An anonymous function can't use them
+to leave a loop around it.
+
 ## Records
 
 ```glass
