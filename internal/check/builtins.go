@@ -192,14 +192,135 @@ func init() {
 			}
 			return tBool
 		}},
-		"split":  strFn([]string{"s", "sep"}, "split s at each sep", &List{Elem: tStr}),
-		"join":   {params: []string{"xs", "sep"}, doc: "join a list of Str with sep between them", check: joinCheck},
-		"trim":   strFn([]string{"s"}, "remove spaces from both ends", tStr),
-		"upper":  strFn([]string{"s"}, "upper case", tStr),
-		"lower":  strFn([]string{"s"}, "lower case", tStr),
-		"lines":  strFn([]string{"s"}, "split text into lines", &List{Elem: tStr}),
-		"chars":  strFn([]string{"s"}, "split text into single characters", &List{Elem: tStr}),
-		"repeat": {params: []string{"s", "n"}, doc: "s repeated n times", check: repeatCheck},
+		"any": predicate("any", "whether keep is true for at least one item", tBool),
+		"all": predicate("all", "whether keep is true for every item; true for an empty list", tBool),
+		"find": {params: []string{"xs", "keep"}, doc: "Option.Some(the first item where keep is true), or Option.None", check: func(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {
+			lt := c.listArg(a[0], "find")
+			if lt == nil {
+				c.expr(a[1], nil)
+				return tInvalid
+			}
+			c.fnArg(a[1], []Type{lt.Elem}, tBool, "find")
+			return c.option(lt.Elem)
+		}},
+		"index_of": {params: []string{"xs", "x"}, doc: "Option.Some(the place of the first x in a List, or of a piece of text in a Str), or Option.None", check: func(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {
+			t := c.expr(a[0], nil)
+			switch tt := t.(type) {
+			case *List:
+				if tt.Elem == nil {
+					c.expr(a[1], nil)
+				} else {
+					c.argType(a[1], tt.Elem, "the item for index_of")
+					c.comparableElem(a[0], tt, "index_of")
+				}
+			default:
+				if isBasic(t, "Str") {
+					c.argType(a[1], tStr, "the text for index_of")
+				} else {
+					if !isInvalid(t) {
+						c.errorf(a[0].At(), "", "index_of needs a List or Str, not %s", typeStr(t))
+					}
+					c.expr(a[1], nil)
+				}
+			}
+			return c.option(tInt)
+		}},
+		"slice": {params: []string{"xs", "lo", "hi"}, doc: "the items (or characters of a Str) from lo up to but not including hi", check: func(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {
+			t := c.expr(a[0], nil)
+			c.argType(a[1], tInt, "lo")
+			c.argType(a[2], tInt, "hi")
+			if _, ok := t.(*List); ok || isBasic(t, "Str") || isInvalid(t) {
+				return t
+			}
+			c.errorf(a[0].At(), "", "slice needs a List or Str, not %s", typeStr(t))
+			return tInvalid
+		}},
+		"insert": {params: []string{"mut xs", "i", "x"}, doc: "put x at place i in xs, moving later items along", check: func(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {
+			lt := c.listArg(a[0], "insert")
+			c.argType(a[1], tInt, "i")
+			if lt != nil {
+				c.argType(a[2], lt.Elem, "the item for insert")
+			} else {
+				c.expr(a[2], nil)
+			}
+			return tUnit
+		}},
+		"remove_at": {params: []string{"mut xs", "i"}, doc: "take the item at place i out of xs and return it", check: func(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {
+			lt := c.listArg(a[0], "remove_at")
+			c.argType(a[1], tInt, "i")
+			if lt == nil {
+				return tInvalid
+			}
+			return lt.Elem
+		}},
+		"pop": {params: []string{"mut xs"}, doc: "take the last item out of xs: Option.Some(item), or Option.None if xs is empty", check: func(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {
+			lt := c.listArg(a[0], "pop")
+			if lt == nil {
+				return tInvalid
+			}
+			return c.option(lt.Elem)
+		}},
+		"fill": {params: []string{"n", "x"}, doc: "a list of n copies of x", check: func(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {
+			c.argType(a[0], tInt, "n")
+			t := c.expr(a[1], nil)
+			if _, ok := t.(*Fn); ok {
+				c.errorf(a[1].At(), "", "fill cannot make a list of functions")
+				return tInvalid
+			}
+			return &List{Elem: t}
+		}},
+		"unique": {params: []string{"xs"}, doc: "a new list without repeats, keeping the first of each", check: func(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {
+			lt := c.listArg(a[0], "unique")
+			if lt == nil {
+				return tInvalid
+			}
+			c.comparableElem(a[0], lt, "unique")
+			return lt
+		}},
+		"flatten": {params: []string{"xss"}, doc: "join a list of lists into one list", check: func(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {
+			lt := c.listArg(a[0], "flatten")
+			if lt == nil {
+				return tInvalid
+			}
+			if inner, ok := lt.Elem.(*List); ok {
+				if inner.Elem == nil {
+					return &List{Elem: tInvalid}
+				}
+				return inner
+			}
+			if !isInvalid(lt.Elem) {
+				c.errorf(a[0].At(), "", "flatten needs a list of lists, not %s", typeStr(lt))
+			}
+			return tInvalid
+		}},
+		"pow": {params: []string{"base", "exp"}, doc: "base multiplied by itself exp times; both are plain Ints", check: func(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {
+			c.argType(a[0], tInt, "base")
+			c.argType(a[1], tInt, "exp")
+			return tInt
+		}},
+		"get_or": {params: []string{"opt", "fallback"}, doc: "the value inside Option.Some, or fallback for Option.None", check: func(c *checker, e *syntax.Call, a []syntax.Expr, want Type) Type {
+			el := c.optionArg(a[0], "get_or")
+			if el == nil {
+				return c.expr(a[1], want)
+			}
+			c.argType(a[1], el, "the fallback for get_or")
+			return el
+		}},
+		"is_some":     optionTest("is_some", "whether an Option holds a value"),
+		"is_none":     optionTest("is_none", "whether an Option is empty"),
+		"starts_with": strFn([]string{"s", "prefix"}, "whether s begins with prefix", tBool),
+		"ends_with":   strFn([]string{"s", "suffix"}, "whether s ends with suffix", tBool),
+		"replace":     strFn([]string{"s", "old", "new"}, "s with every old changed to new; old cannot be empty", tStr),
+		"pad_left":    {params: []string{"s", "width"}, doc: "s with spaces added in front until it is width characters long", check: padCheck},
+		"pad_right":   {params: []string{"s", "width"}, doc: "s with spaces added after it until it is width characters long", check: padCheck},
+		"split":       strFn([]string{"s", "sep"}, "split s at each sep", &List{Elem: tStr}),
+		"join":        {params: []string{"xs", "sep"}, doc: "join a list of Str with sep between them", check: joinCheck},
+		"trim":        strFn([]string{"s"}, "remove spaces from both ends", tStr),
+		"upper":       strFn([]string{"s"}, "upper case", tStr),
+		"lower":       strFn([]string{"s"}, "lower case", tStr),
+		"lines":       strFn([]string{"s"}, "split text into lines", &List{Elem: tStr}),
+		"chars":       strFn([]string{"s"}, "split text into single characters", &List{Elem: tStr}),
+		"repeat":      {params: []string{"s", "n"}, doc: "s repeated n times", check: repeatCheck},
 		"parse_int": strFn([]string{"s"}, "read an Int from text",
 			&Result{Ok: tInt, Err: nil}),
 		"parse_dec": strFn([]string{"s"}, "read a Dec from text",
@@ -419,6 +540,60 @@ func (c *checker) fnArg(e syntax.Expr, params []Type, ret Type, fname string) *F
 		return nil
 	}
 	return f
+}
+
+// option is Option[t].
+func (c *checker) option(t Type) Type {
+	return instEnum(c.prelude("Option").(*Enum), []Type{t})
+}
+
+// optionArg checks that e is an Option and returns the type it holds, or
+// nil when that is not known.
+func (c *checker) optionArg(e syntax.Expr, fname string) Type {
+	t := c.expr(e, nil)
+	if en, ok := t.(*Enum); ok && en.Origin != nil && en.Origin == c.prelude("Option") {
+		if len(en.Args) == 1 && en.Args[0] != nil && !isInvalid(en.Args[0]) {
+			return en.Args[0]
+		}
+		return nil
+	}
+	if !isInvalid(t) {
+		c.errorf(e.At(), "", "%s needs an Option, not %s", fname, typeStr(t))
+	}
+	return nil
+}
+
+// comparableElem reports an error when the items of lt cannot be compared
+// with ==.
+func (c *checker) comparableElem(e syntax.Expr, lt *List, fname string) {
+	if hasFn(lt.Elem) {
+		c.errorf(e.At(), "", "%s compares items with ==, but functions cannot be compared", fname)
+	}
+}
+
+func predicate(name, doc string, ret Type) *builtin {
+	return &builtin{params: []string{"xs", "keep"}, doc: doc, check: func(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {
+		lt := c.listArg(a[0], name)
+		if lt == nil {
+			c.expr(a[1], nil)
+			return ret
+		}
+		c.fnArg(a[1], []Type{lt.Elem}, tBool, name)
+		return ret
+	}}
+}
+
+func optionTest(name, doc string) *builtin {
+	return &builtin{params: []string{"opt"}, doc: doc, check: func(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {
+		c.optionArg(a[0], name)
+		return tBool
+	}}
+}
+
+func padCheck(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {
+	c.argType(a[0], tStr, "s")
+	c.argType(a[1], tInt, "width")
+	return tStr
 }
 
 func strFn(params []string, doc string, ret Type) *builtin {

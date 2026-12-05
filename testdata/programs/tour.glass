@@ -261,6 +261,20 @@ example "options" {
     expect price_of(books, "Emma") == "not in stock"
     let nothing: Option[Int] = Option.None
     expect nothing != Option.Some(0)
+    expect get_or(nothing, 5) == 5
+    expect is_none(nothing)
+}
+
+example "built-in functions" {
+    let pages = [412, 180, 320]
+    expect any(pages, fn(p: Int) -> Bool { p > 400 })
+    expect find(pages, fn(p: Int) -> Bool { p < 200 }) == Option.Some(180)
+    expect index_of(pages, 320) == Option.Some(2)
+    expect slice(pages, 0, 2) == [412, 180]
+    expect unique([1, 1, 2]) == [1, 2]
+    expect "dune.txt".ends_with(".txt")
+    expect replace("a-b", "-", " ") == "a b"
+    expect pad_left("7", 3) == "  7"
 }
 
 example "maps" {

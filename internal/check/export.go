@@ -29,3 +29,12 @@ var IntType Type = tInt
 
 // StrType is the type Str.
 var StrType Type = tStr
+
+// WithArgs returns the same generic enum with the type arguments args.
+func WithArgs(e *Enum, args []Type) *Enum {
+	base := e
+	if e.Origin != nil {
+		base = e.Origin
+	}
+	return instEnum(base, args)
+}

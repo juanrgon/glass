@@ -54,6 +54,10 @@
       "pass": true
     },
     {
+      "name": "built-in functions",
+      "pass": true
+    },
+    {
       "name": "maps",
       "pass": true
     },

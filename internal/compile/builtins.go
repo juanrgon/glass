@@ -12,7 +12,21 @@ import (
 func (f *fnGen) builtin(name string, e *syntax.Call, want check.Type) string {
 	g := f.g
 	p := f.pos(e.P)
-	argT := func(i int) check.Type { return f.typeOf(e.Args[i].Value, nil) }
+	// An empty [] given to a built-in that also takes a function gets its
+	// item type from that function.
+	var listWant check.Type
+	switch name {
+	case "any", "all", "find", "map", "filter":
+		if ft, ok := f.typeOf(e.Args[1].Value, nil).(*check.Fn); ok && len(ft.Params) == 1 {
+			listWant = &check.List{Elem: ft.Params[0]}
+		}
+	}
+	argT := func(i int) check.Type {
+		if i == 0 {
+			return f.typeOf(e.Args[0].Value, listWant)
+		}
+		return f.typeOf(e.Args[i].Value, nil)
+	}
 	// args compiles every argument in order. Mut arguments become pointers.
 	args := func(wants ...check.Type) ([]string, bool) {
 		return f.seq(len(e.Args), func(i int) string {
@@ -67,7 +81,33 @@ func (f *fnGen) builtin(name string, e *syntax.Call, want check.Type) string {
 			}
 			return f.expr(e.Args[i].Value, w)
 		})
-	case "contains", "get", "remove":
+	case "insert":
+		a, nv = f.seq(3, func(i int) string {
+			switch i {
+			case 0:
+				return f.lookup(e.Args[0].Value.(*syntax.Name).Name).addr()
+			case 1:
+				return f.expr(e.Args[1].Value, nil)
+			}
+			return f.val(e.Args[2].Value, elemOf(0))
+		})
+	case "fill":
+		a, nv = f.seq(2, func(i int) string {
+			if i == 0 {
+				return f.expr(e.Args[0].Value, nil)
+			}
+			return f.val(e.Args[1].Value, rt.(*check.List).Elem)
+		})
+	case "get_or":
+		a, nv = f.seq(2, func(i int) string {
+			if i == 0 {
+				return f.expr(e.Args[0].Value, check.WithArgs(argT(0).(*check.Enum), []check.Type{rt}))
+			}
+			return f.val(e.Args[1].Value, rt)
+		})
+	case "any", "all", "find", "map", "filter":
+		a, nv = args(listWant)
+	case "contains", "get", "remove", "index_of":
 		switch t := argT(0).(type) {
 		case *check.List:
 			a, nv = args(nil, t.Elem)
@@ -76,6 +116,12 @@ func (f *fnGen) builtin(name string, e *syntax.Call, want check.Type) string {
 		default:
 			a, nv = args()
 		}
+	case "is_some", "is_none":
+		var w check.Type
+		if o, ok := argT(0).(*check.Enum); ok && !check.Complete(o) {
+			w = check.WithArgs(o, []check.Type{check.Unit})
+		}
+		a, nv = args(w)
 	default:
 		a, nv = args()
 	}
@@ -137,6 +183,52 @@ func (f *fnGen) builtin(name string, e *syntax.Call, want check.Type) string {
 		return f.mapGet(m, rt.(*check.Enum), a[0], a[1])
 	case "entries", "enumerate", "zip":
 		return f.pairs(name, rt.(*check.List), a, p)
+	case "any":
+		return fmt.Sprintf("rt.Any(%s, %s, %s)", a[0], a[1], p)
+	case "all":
+		return fmt.Sprintf("rt.All(%s, %s, %s)", a[0], a[1], p)
+	case "find":
+		return f.someOf(rt.(*check.Enum), fmt.Sprintf("rt.Find(%s, %s, %s)", a[0], a[1], p))
+	case "index_of":
+		if isBasicName(argT(0), "Str") {
+			return f.someOf(rt.(*check.Enum), fmt.Sprintf("rt.IndexOf(%s, %s)", a[0], a[1]))
+		}
+		return f.someOf(rt.(*check.Enum), fmt.Sprintf("rt.IndexOfList(%s, %s, %s)", a[0], a[1], g.eqFn(elemOf(0))))
+	case "slice":
+		if isBasicName(argT(0), "Str") {
+			return fmt.Sprintf("rt.Slice(%s, %s, %s, %s)", a[0], a[1], a[2], p)
+		}
+		return fmt.Sprintf("rt.SliceList(%s, %s, %s, %s, %s)", a[0], a[1], a[2], g.shFn(elemOf(0)), p)
+	case "insert":
+		return fmt.Sprintf("rt.Insert(%s, %s, %s, %s, %s)", a[0], a[1], a[2], g.shFn(elemOf(0)), p)
+	case "remove_at":
+		return fmt.Sprintf("rt.RemoveAt(%s, %s, %s, %s)", a[0], a[1], g.shFn(elemOf(0)), p)
+	case "pop":
+		return f.someOf(rt.(*check.Enum), fmt.Sprintf("rt.Pop(%s, %s)", a[0], g.shFn(elemOf(0))))
+	case "fill":
+		return fmt.Sprintf("rt.Fill(%s, %s, %s, %s)", a[0], a[1], g.shFn(rt.(*check.List).Elem), p)
+	case "unique":
+		return fmt.Sprintf("rt.Unique(%s, %s, %s)", a[0], g.eqFn(elemOf(0)), g.shFn(elemOf(0)))
+	case "flatten":
+		return fmt.Sprintf("rt.Flatten(%s, %s)", a[0], g.shFn(rt.(*check.List).Elem))
+	case "pow":
+		return fmt.Sprintf("rt.PowI(%s, %s, %s)", a[0], a[1], p)
+	case "get_or", "is_some", "is_none":
+		opt := argT(0).(*check.Enum)
+		if name == "get_or" {
+			opt = check.WithArgs(opt, []check.Type{rt})
+		} else if !check.Complete(opt) {
+			opt = check.WithArgs(opt, []check.Type{check.Unit})
+		}
+		return f.optionHelper(name, opt, a)
+	case "starts_with":
+		return fmt.Sprintf("rt.StartsWith(%s, %s)", a[0], a[1])
+	case "ends_with":
+		return fmt.Sprintf("rt.EndsWith(%s, %s)", a[0], a[1])
+	case "replace":
+		return fmt.Sprintf("rt.Replace(%s, %s, %s, %s)", a[0], a[1], a[2], p)
+	case "pad_left", "pad_right":
+		return fmt.Sprintf("rt.Pad(%s, %s, %t)", a[0], a[1], name == "pad_left")
 	case "split":
 		return fmt.Sprintf("rt.Split(%s, %s, %s)", a[0], a[1], p)
 	case "join":
@@ -251,6 +343,39 @@ func (f *fnGen) pairs(name string, lt *check.List, a []string, pos string) strin
 		return fn + "(" + a[0] + ", " + a[1] + ", " + pos + ")"
 	}
 	return fn + "(" + a[0] + ")"
+}
+
+// someOf wraps a call that returns (value, ok) in an Option.
+func (f *fnGen) someOf(opt *check.Enum, call string) string {
+	g := f.g
+	fn := fmt.Sprintf("some%d", g.id(opt))
+	g.helper(fn, func(sb *strings.Builder) {
+		fmt.Fprintf(sb, "func %s(v %s, ok bool) %s {\n\tif ok {\n\t\treturn %s{F0: v}\n\t}\n\treturn %s{}\n}\n\n",
+			fn, g.gotype(opt.Args[0]), g.gotype(opt), g.variant(opt, "Some"), g.variant(opt, "None"))
+	})
+	return fn + "(" + call + ")"
+}
+
+// optionHelper compiles get_or, is_some and is_none.
+func (f *fnGen) optionHelper(name string, opt *check.Enum, a []string) string {
+	g := f.g
+	fn := fmt.Sprintf("%s%d", strings.ReplaceAll(name, "_", ""), g.id(opt))
+	some := g.variant(opt, "Some")
+	g.helper(fn, func(sb *strings.Builder) {
+		switch name {
+		case "get_or":
+			el := g.gotype(opt.Args[0])
+			fmt.Fprintf(sb, "func %s(o %s, fallback %s) %s {\n\tif s, ok := o.(%s); ok {\n\t\treturn s.F0\n\t}\n\treturn fallback\n}\n\n",
+				fn, g.gotype(opt), el, el, some)
+		case "is_some", "is_none":
+			want := "ok"
+			if name == "is_none" {
+				want = "!ok"
+			}
+			fmt.Fprintf(sb, "func %s(o %s) bool {\n\t_, ok := o.(%s)\n\treturn %s\n}\n\n", fn, g.gotype(opt), some, want)
+		}
+	})
+	return fn + "(" + strings.Join(a, ", ") + ")"
 }
 
 // mapGet looks up a key and wraps the answer in an Option.

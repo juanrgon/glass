@@ -1,0 +1,37 @@
+fn find(xs: List[Int]) -> Int { // ERROR "find is a built-in function"
+    0
+}
+
+fn shout(s: Str) -> Bool
+    uses console
+{
+    print(s)
+    true
+}
+
+fn twice(n: Int) -> Int {
+    n * 2
+}
+
+fn taken() {
+    let any = 1 // ERROR "any is already the name of a function"
+}
+
+fn misuse() {
+    let xs = [1, 2, 3]
+    var ys = [1, 2]
+    let a = all(xs, fn(n: Int) -> Int { n }) // ERROR "all needs a function like Fn(Int) -> Bool, not Fn(Int) -> Int"
+    let b = any(["a"], shout) // ERROR "any only takes functions without effects, but shout uses console"
+    let c = index_of(5, 1) // ERROR "index_of needs a List or Str, not Int"
+    let d = unique([twice]) // ERROR "unique compares items with ==, but functions cannot be compared"
+    let e = flatten(xs) // ERROR "flatten needs a list of lists, not List[Int]"
+    let f = slice(true, 0, 1) // ERROR "slice needs a List or Str, not Bool"
+    let g = get_or(5, 1) // ERROR "get_or needs an Option, not Int"
+    let h = get_or(Option.Some(1), "x") // ERROR "the fallback for get_or needs Int, not Str"
+    let i = pop(ys) // ERROR "pop can change its argument xs, so the call must say mut"
+    let j = pow(2.0, 2) // ERROR "base needs Int, not Dec"
+    let k = fill(2, twice) // ERROR "fill cannot make a list of functions"
+    let l = is_some(xs) // ERROR "is_some needs an Option, not List[Int]"
+    let m = starts_with("a", 1) // ERROR "prefix needs Str, not Int"
+    let n = pad_left("a", "3") // ERROR "width needs Int, not Str"
+}
