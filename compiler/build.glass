@@ -268,7 +268,7 @@ fn run_examples(c: Checker, path: Str) -> Examples
     if out.code != 0 {
         return Examples(
             results: results,
-            problem: "examples in {path} crashed: exit status {out.code}\n" + out.stderr,
+            problem: "examples in {path} crashed: {exit_text(out.code)}\n" + out.stderr,
         )
     }
     Examples(results: results, problem: "")
@@ -284,4 +284,11 @@ fn run(c: Checker, args: List[Str]) -> Int or Str
         ok(code) => ok(code)
         err(e) => err(proc_text(e))
     }
+}
+
+fn exit_text(code: Int) -> Str {
+    if code < 0 {
+        return "stopped by a signal"
+    }
+    "exit status {code}"
 }

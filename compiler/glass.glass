@@ -226,12 +226,22 @@ fn run_cmd(args: List[Str]) -> Int
         }
     }
     match run(c, slice(args, 1, len(args))) {
-        ok(code) => code
+        ok(code) => exit_code(code)
         err(msg) => {
             eprint(msg)
             1
         }
     }
+}
+
+// exit_code is the code glass exits with when the program it ran exited
+// with code. A program stopped by a signal has no exit code, so glass
+// exits with 255.
+fn exit_code(code: Int) -> Int {
+    if code < 0 or code > 255 {
+        return 255
+    }
+    code
 }
 
 fn build_flags() -> List[Flag] {
