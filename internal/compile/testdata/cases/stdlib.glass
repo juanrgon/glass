@@ -159,3 +159,27 @@ example "a bare Option.None still works" {
     expect not is_some(Option.None)
     expect get_or(Option.None, 4) == 4
 }
+
+example "an empty [] takes its type from where it goes" {
+    let a: List[Int] = unique([])
+    expect a == []
+    let b: List[Int] = flatten([])
+    expect b == []
+    expect index_of([], 1) == Option.None
+    let c: List[List[Int]] = fill(2, [])
+    expect c == [[], []]
+    let d: List[Int] = slice([], 0, 0)
+    expect d == []
+}
+
+example "find and flatten hand back values, not links" {
+    let grid = [[1, 2], [3]]
+    var hit = get_or(find(grid, fn(r: List[Int]) -> Bool { len(r) == 1 }), [])
+    push(mut hit, 4)
+    expect hit == [3, 4]
+    expect grid == [[1, 2], [3]]
+    let nested = [[[1]], [[2]]]
+    var flat = flatten(nested)
+    flat[0][0] = 9
+    expect nested == [[[1]], [[2]]]
+}

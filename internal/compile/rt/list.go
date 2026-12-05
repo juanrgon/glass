@@ -148,7 +148,7 @@ func SliceList[T any](l List[T], lo, hi int64, sh func(T), pos int32) List[T] {
 		Fail(pos, nil, "slice %d..%d is out of range for a list of length %d", lo, hi, n)
 	}
 	items := make([]T, hi-lo)
-	copy(items, l.p.items[lo:hi])
+	copy(items, l.Items()[lo:hi])
 	if sh != nil {
 		for _, x := range items {
 			sh(x)
