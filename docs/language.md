@@ -34,10 +34,7 @@ Both show in its signature:
 fn main(args: List[Str]) -> Int
     uses console, env(GLASS_GREETING)
 {
-    let greeting = match env("GLASS_GREETING") {
-        Some(g) => g
-        None => "Hello"
-    }
+    let greeting = get_or(env("GLASS_GREETING"), "Hello")
     match flag(args, "--name") {
         Some(name) => {
             print("{greeting}, {name}!")
@@ -265,9 +262,45 @@ fn longest(books: List[Book]) -> List[Str] {
 The last expression in a block is its value. `return` leaves early.
 
 `fn(...) -> T { ... }` makes an anonymous function. Anonymous functions
-can read names around them but can't change them, and can't use effects.
+can read names around them but can't change them. They list their
+effects with `uses`, like named functions (see
+[Functions as values](#functions-as-values)).
 
-Run `glass builtins` to see the built-in functions.
+## Built-in functions
+
+Glass comes with functions for lists, text, maps and numbers:
+
+```glass
+    let pages = [412, 180, 320]
+    expect any(pages, fn(p: Int) -> Bool { p > 400 })
+    expect find(pages, fn(p: Int) -> Bool { p < 200 }) == Option.Some(180)
+    expect index_of(pages, 320) == Option.Some(2)
+    expect slice(pages, 0, 2) == [412, 180]
+    expect unique([1, 1, 2]) == [1, 2]
+    expect "dune.txt".ends_with(".txt")
+    expect replace("a-b", "-", " ") == "a b"
+    expect pad_left("7", 3) == "  7"
+```
+
+- Lists: `len`, `push`, `pop`, `insert`, `remove_at`, `slice`, `reverse`,
+  `sort`, `sort_by`, `map`, `filter`, `fold`, `any`, `all`, `find`,
+  `index_of`, `contains`, `sum`, `unique`, `flatten`, `fill`,
+  `enumerate` and `zip`.
+- Text: `split`, `join`, `lines`, `chars`, `trim`, `upper`, `lower`,
+  `starts_with`, `ends_with`, `replace`, `repeat`, `pad_left`,
+  `pad_right`, `slice`, `index_of`, `contains` and `str`.
+- Numbers: `abs`, `min`, `max`, `div`, `pow`, `dec`, `round`, `floor`,
+  `parse_int` and `parse_dec`.
+- Maps: `get`, `keys`, `values`, `entries`, `remove` and `contains`.
+- Options: `get_or`, `is_some` and `is_none`.
+
+A function that can come up empty, like `find`, `index_of` or `pop`,
+gives an `Option`, never a made-up value like `-1`. A function that
+changes a list, like `pop` or `insert`, takes it as `mut`. Places in text
+count characters, not bytes. A built-in's name can't be used for
+anything else, so there is never doubt about which `find` a call means.
+
+Run `glass builtins` to see every built-in with a one-line description.
 
 ## Dot calls
 
@@ -351,6 +384,12 @@ is handled:
         Some(b) => "{b.price}"
         None => "not in stock"
     }
+```
+
+When a fallback value is enough, `get_or` is shorter than a `match`:
+
+```glass
+    expect get_or(nothing, 5) == 5
 ```
 
 ## Maps
@@ -544,8 +583,8 @@ function can be passed to `each_line`. The reverse is an error. A `mut`
 argument must match its parameter's type exactly, effects included, so a
 function can't slip a function with effects back into a pure variable.
 
-`map`, `filter`, `fold` and `sort_by` only take functions without
-effects. They run the function out of sight, so an effect there would not
+`map`, `filter`, `fold`, `sort_by`, `any`, `all` and `find` only take
+functions without effects. They run the function out of sight, so an effect there would not
 show up where it happens. Use a `for` loop instead.
 
 ## Contracts

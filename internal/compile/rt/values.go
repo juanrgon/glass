@@ -359,6 +359,32 @@ func Err[T, E any](e E) Result[T, E] { return Result[T, E]{E: e} }
 // ContainsStr reports whether s holds sub.
 func ContainsStr(s, sub string) bool { return strings.Contains(s, sub) }
 
+// StartsWith reports whether s begins with prefix.
+func StartsWith(s, prefix string) bool { return strings.HasPrefix(s, prefix) }
+
+// EndsWith reports whether s ends with suffix.
+func EndsWith(s, suffix string) bool { return strings.HasSuffix(s, suffix) }
+
+// Replace changes every old in s to new.
+func Replace(s, old, new string, pos int32) string {
+	if old == "" {
+		Fail(pos, nil, "replace needs text to look for, but old is empty")
+	}
+	return strings.ReplaceAll(s, old, new)
+}
+
+// Pad adds spaces to s until it is width characters long.
+func Pad(s string, width int64, left bool) string {
+	n := width - LenStr(s)
+	if n <= 0 {
+		return s
+	}
+	if left {
+		return strings.Repeat(" ", int(n)) + s
+	}
+	return s + strings.Repeat(" ", int(n))
+}
+
 // Trim removes spaces from both ends.
 func Trim(s string) string { return strings.TrimSpace(s) }
 

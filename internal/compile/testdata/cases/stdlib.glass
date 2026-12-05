@@ -1,0 +1,161 @@
+type Task {
+    name: Str
+    done: Bool
+    tags: List[Str]
+}
+
+fn tasks() -> List[Task] {
+    [
+        Task(name: "write", done: true, tags: ["home"]),
+        Task(name: "test", done: false, tags: ["work", "home"]),
+        Task(name: "ship", done: false, tags: ["work"]),
+    ]
+}
+
+fn value_or[T](opt: Option[T], fallback: T) -> T {
+    get_or(opt, fallback)
+}
+
+fn table_row(name: Str, n: Int) -> Str {
+    "{pad_right(name, 6)}|{pad_left(str(n), 4)}"
+}
+
+example "questions about a list" {
+    let all_tasks = tasks()
+    expect any(all_tasks, fn(t: Task) -> Bool { t.done })
+    expect not all(all_tasks, fn(t: Task) -> Bool { t.done })
+    expect all([], fn(n: Int) -> Bool { n > 0 })
+    expect not any([], fn(n: Int) -> Bool { n > 0 })
+    expect all_tasks.any(fn(t: Task) -> Bool { t.name == "ship" })
+}
+
+example "find and index_of give an Option" {
+    let open = find(tasks(), fn(t: Task) -> Bool { not t.done })
+    expect get_or(open, tasks()[0]).name == "test"
+    expect find([1, 2], fn(n: Int) -> Bool { n > 5 }) == Option.None
+    expect index_of(["a", "b", "c"], "c") == Option.Some(2)
+    expect index_of([1, 2], 9) == Option.None
+    expect index_of("héllo world", "world") == Option.Some(6)
+    expect index_of("abc", "z") == Option.None
+    expect [[1], [2]].index_of([2]) == Option.Some(1)
+}
+
+example "slices" {
+    expect slice([1, 2, 3, 4], 1, 3) == [2, 3]
+    expect slice([1, 2], 2, 2) == []
+    expect slice("héllo", 1, 3) == "él"
+    expect "abcdef".slice(0, 3) == "abc"
+}
+
+example "changing a list in place" {
+    var xs = [1, 2, 4]
+    insert(mut xs, 2, 3)
+    expect xs == [1, 2, 3, 4]
+    insert(mut xs, 0, 0)
+    insert(mut xs, 5, 5)
+    expect xs == [0, 1, 2, 3, 4, 5]
+    expect remove_at(mut xs, 0) == 0
+    expect xs == [1, 2, 3, 4, 5]
+    expect pop(mut xs) == Option.Some(5)
+    expect xs == [1, 2, 3, 4]
+    var none: List[Int] = []
+    expect pop(mut none) == Option.None
+}
+
+example "pop and remove_at hand back values, not links" {
+    var grid = [[1, 2], [3, 4]]
+    let backup = grid
+    var row = remove_at(mut grid, 0)
+    push(mut row, 9)
+    expect row == [1, 2, 9]
+    expect backup == [[1, 2], [3, 4]]
+    var last_row = match pop(mut grid) {
+        Some(r) => r
+        None => []
+    }
+    push(mut last_row, 7)
+    expect backup[1] == [3, 4]
+    expect grid == []
+}
+
+example "building lists" {
+    expect fill(3, "x") == ["x", "x", "x"]
+    expect fill(0, 1) == []
+    expect unique([3, 1, 3, 2, 1]) == [3, 1, 2]
+    expect flatten([[1, 2], [], [3]]) == [1, 2, 3]
+    let tags = flatten(map(tasks(), fn(t: Task) -> List[Str] { t.tags }))
+    expect unique(tags) == ["home", "work"]
+}
+
+example "built lists are values" {
+    let row = [0, 0]
+    var board = fill(2, row)
+    board[0][1] = 5
+    expect board == [[0, 5], [0, 0]]
+    expect row == [0, 0]
+    var one = fill(1, row)
+    one[0][0] = 1
+    expect row == [0, 0]
+    let parts = [[1], [2]]
+    var flat_parts = unique(parts)
+    flat_parts[0][0] = 9
+    expect parts == [[1], [2]]
+    var cut = slice(parts, 0, 1)
+    cut[0][0] = 8
+    expect parts == [[1], [2]]
+    var spot = [[1]]
+    insert(mut spot, 0, row)
+    spot[0][0] = 4
+    expect row == [0, 0]
+}
+
+example "options" {
+    let some = Option.Some(3)
+    let none: Option[Int] = Option.None
+    expect get_or(some, 0) == 3
+    expect get_or(none, 0) == 0
+    expect value_or(Option.Some("x"), "fallback") == "x"
+    expect is_some(some)
+    expect is_none(none)
+    expect not is_none(some)
+    expect get(["a": 1], "b").get_or(7) == 7
+    let kept = [1]
+    var got = get_or(Option.None, kept)
+    push(mut got, 2)
+    expect kept == [1]
+}
+
+example "text" {
+    expect starts_with("glass", "gl")
+    expect not starts_with("gl", "glass")
+    expect ends_with("main.glass", ".glass")
+    expect replace("a-b-c", "-", "+") == "a+b+c"
+    expect replace("aaa", "aa", "b") == "ba"
+    expect pad_left("7", 3) == "  7"
+    expect pad_right("ab", 4) == "ab  "
+    expect pad_left("long", 2) == "long"
+    expect table_row("tea", 42) == "tea   |  42"
+}
+
+example "numbers" {
+    expect pow(2, 10) == 1024
+    expect pow(5, 0) == 1
+    expect pow(-3, 3) == -27
+}
+
+example "a slice past the end stops the example" {
+    expect slice([1, 2], 1, 5) == [2]
+}
+
+example "replace needs something to look for" {
+    expect replace("abc", "", "-") == "abc"
+}
+
+fn main() {
+}
+
+example "a bare Option.None still works" {
+    expect is_none(Option.None)
+    expect not is_some(Option.None)
+    expect get_or(Option.None, 4) == 4
+}

@@ -1,0 +1,66 @@
+{
+  "examples": [
+    {
+      "name": "questions about a list",
+      "pass": true
+    },
+    {
+      "name": "find and index_of give an Option",
+      "pass": true
+    },
+    {
+      "name": "slices",
+      "pass": true
+    },
+    {
+      "name": "changing a list in place",
+      "pass": true
+    },
+    {
+      "name": "pop and remove_at hand back values, not links",
+      "pass": true
+    },
+    {
+      "name": "building lists",
+      "pass": true
+    },
+    {
+      "name": "built lists are values",
+      "pass": true
+    },
+    {
+      "name": "options",
+      "pass": true
+    },
+    {
+      "name": "text",
+      "pass": true
+    },
+    {
+      "name": "numbers",
+      "pass": true
+    },
+    {
+      "name": "a slice past the end stops the example",
+      "pass": false,
+      "errors": [
+        "testdata/cases/stdlib.glass:147:17: slice 1..5 is out of range for a list of length 2"
+      ]
+    },
+    {
+      "name": "replace needs something to look for",
+      "pass": false,
+      "errors": [
+        "testdata/cases/stdlib.glass:151:19: replace needs text to look for, but old is empty"
+      ]
+    },
+    {
+      "name": "a bare Option.None still works",
+      "pass": true
+    }
+  ],
+  "main": {
+    "stdout": "",
+    "exit_code": 0
+  }
+}

@@ -14,10 +14,7 @@ fn flag(args: List[Str], name: Str) -> Option[Str] {
 fn main(args: List[Str]) -> Int
     uses console, env(GLASS_GREETING)
 {
-    let greeting = match env("GLASS_GREETING") {
-        Some(g) => g
-        None => "Hello"
-    }
+    let greeting = get_or(env("GLASS_GREETING"), "Hello")
     match flag(args, "--name") {
         Some(name) => {
             print("{greeting}, {name}!")

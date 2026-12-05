@@ -27,7 +27,7 @@ fn swap[A, B](p: Pair[A, B]) -> Pair[B, A] {
     Pair(first: p.second, second: p.first)
 }
 
-fn find[T](xs: List[T], want: T) -> Maybe[Int] {
+fn position_of[T](xs: List[T], want: T) -> Maybe[Int] {
     var i = 0
     for x in xs {
         if x == want {
@@ -38,14 +38,14 @@ fn find[T](xs: List[T], want: T) -> Maybe[Int] {
     Maybe.Nothing
 }
 
-fn insert(t: Tree[Int], x: Int) -> Tree[Int] {
+fn plant(t: Tree[Int], x: Int) -> Tree[Int] {
     match t {
         Leaf => Tree.Node(Tree.Leaf, x, Tree.Leaf)
         Node(l, v, r) => {
             if x < v {
-                Tree.Node(insert(l, x), v, r)
+                Tree.Node(plant(l, x), v, r)
             } else {
-                Tree.Node(l, v, insert(r, x))
+                Tree.Node(l, v, plant(r, x))
             }
         }
     }
@@ -121,8 +121,8 @@ example "generic functions" {
     expect first([3, 1, 2]) == 3
     expect first(["a", "b"]) == "a"
     expect first([[1], [2, 3]]) == [1]
-    expect find(["x", "y", "z"], "z") == Maybe.Just(2)
-    expect find([1, 2], 5) == Maybe.Nothing
+    expect position_of(["x", "y", "z"], "z") == Maybe.Just(2)
+    expect position_of([1, 2], 5) == Maybe.Nothing
     expect apply_twice(3, fn(n: Int) -> Int { n * 2 }) == 12
     expect apply_twice("ab", fn(s: Str) -> Str { s + "!" }) == "ab!!"
     expect describe(1.5, "dec") == "dec 1.5 x2"
@@ -145,7 +145,7 @@ example "generic records" {
 example "generic enums" {
     var t: Tree[Int] = Tree.Leaf
     for x in [5, 2, 8, 1, 9] {
-        t = insert(t, x)
+        t = plant(t, x)
     }
     expect walk(t) == [1, 2, 5, 8, 9]
     expect size(t) == 5

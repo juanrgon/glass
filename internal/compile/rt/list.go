@@ -100,20 +100,6 @@ func Push[T any](l *List[T], v T, sh func(T)) Unit {
 	return Unit{}
 }
 
-// PopLast removes the last item and returns it.
-func PopLast[T any](l *List[T], sh func(T), pos int32) T {
-	n := l.Len()
-	if n == 0 {
-		Fail(pos, nil, "pop needs a list with at least one item")
-	}
-	own(l, sh)
-	v := l.p.items[n-1]
-	var zero T
-	l.p.items[n-1] = zero
-	l.p.items = l.p.items[:n-1]
-	return v
-}
-
 // Insert puts v at position i, moving later items along.
 func Insert[T any](l *List[T], i int64, v T, sh func(T), pos int32) Unit {
 	n := l.Len()
@@ -257,17 +243,6 @@ func IndexWhere[T any](l List[T], f func(int32, T) bool, pos int32) (int64, bool
 	return 0, false
 }
 
-// Count counts the items where f is true.
-func Count[T any](l List[T], f func(int32, T) bool, pos int32) int64 {
-	var n int64
-	for _, v := range l.Items() {
-		if f(pos, v) {
-			n++
-		}
-	}
-	return n
-}
-
 // Contains reports whether l has an item equal to x.
 func Contains[T any](l List[T], x T, eq func(T, T) bool) bool {
 	for _, v := range l.Items() {
@@ -276,6 +251,69 @@ func Contains[T any](l List[T], x T, eq func(T, T) bool) bool {
 		}
 	}
 	return false
+}
+
+// IndexOfList returns the position of the first item equal to x.
+func IndexOfList[T any](l List[T], x T, eq func(T, T) bool) (int64, bool) {
+	for i, v := range l.Items() {
+		if eq(v, x) {
+			return int64(i), true
+		}
+	}
+	return 0, false
+}
+
+// Unique returns the items without repeats, keeping the first of each.
+func Unique[T any](l List[T], eq func(T, T) bool, sh func(T)) List[T] {
+	var items []T
+	for _, v := range l.Items() {
+		seen := false
+		for _, u := range items {
+			if eq(u, v) {
+				seen = true
+				break
+			}
+		}
+		if !seen {
+			items = append(items, v)
+		}
+	}
+	if sh != nil {
+		for _, x := range items {
+			sh(x)
+		}
+	}
+	return ListOf(items...)
+}
+
+// Flatten joins a list of lists into one list.
+func Flatten[T any](l List[List[T]], sh func(T)) List[T] {
+	var items []T
+	for _, inner := range l.Items() {
+		items = append(items, inner.Items()...)
+	}
+	if sh != nil {
+		for _, x := range items {
+			sh(x)
+		}
+	}
+	return ListOf(items...)
+}
+
+// Pop removes the last item and returns it, or reports false when l is
+// empty.
+func Pop[T any](l *List[T], sh func(T)) (T, bool) {
+	n := l.Len()
+	if n == 0 {
+		var zero T
+		return zero, false
+	}
+	own(l, sh)
+	v := l.p.items[n-1]
+	var zero T
+	l.p.items[n-1] = zero
+	l.p.items = l.p.items[:n-1]
+	return v, true
 }
 
 // Equal compares two lists item by item.

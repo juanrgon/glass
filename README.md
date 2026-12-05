@@ -141,8 +141,8 @@ Here is the full list.
 - A function type lists its effects too: `Fn(Str) -> () uses console`.
   Calling a function value uses its effects, the same as a direct call.
   Anonymous functions list theirs like named ones do.
-- `map`, `filter`, `fold` and `sort_by` only take functions without
-  effects, so an effect can't hide inside them.
+- `map`, `filter`, `fold`, `sort_by`, `any`, `all` and `find` only take
+  functions without effects, so an effect can't hide inside them.
 
 **What can fail**
 

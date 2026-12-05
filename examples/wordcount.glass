@@ -18,10 +18,10 @@ fn words(text: Str) -> List[Str] {
     out
 }
 
-// count returns each word once, most common first. Ties stay in
+// tally returns each word once, most common first. Ties stay in
 // alphabetical order.
-fn count(all: List[Str]) -> List[Count] {
-    var sorted = all
+fn tally(all_words: List[Str]) -> List[Count] {
+    var sorted = all_words
     sort(mut sorted)
     var counts: List[Count] = []
     for word in sorted {
@@ -39,18 +39,18 @@ fn count(all: List[Str]) -> List[Count] {
 fn main()
     uses console
 {
-    for c in count(words(stdin())) {
+    for c in tally(words(stdin())) {
         print("{c.n}  {c.word}")
     }
 }
 
 example "counts repeated words, ignoring case" {
-    let result = count(words("the cat and the hat\nThe end"))
+    let result = tally(words("the cat and the hat\nThe end"))
     expect result[0] == Count(word: "the", n: 3)
     expect result[1] == Count(word: "and", n: 1)
     expect len(result) == 5
 }
 
 example "blank input has no words" {
-    expect count(words("  \n\n")) == []
+    expect tally(words("  \n\n")) == []
 }
