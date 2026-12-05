@@ -66,3 +66,17 @@ example "from_char_code needs a real character" {
 
 fn main() {
 }
+
+fn each(names: List[Str], show: Fn(Str) -> () uses console, proc(go), times: Int)
+    uses console, proc(go)
+{
+    for name in names {
+        for _ in 0..times {
+            show(name)
+        }
+    }
+}
+
+example "a function type can list proc after another effect" {
+    each(["a"], fn(s: Str) -> () uses console { eprint(s) }, 2)
+}

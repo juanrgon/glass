@@ -34,6 +34,11 @@
       "errors": [
         "testdata/cases/system.glass:64:26: -1 is not a Unicode character number"
       ]
+    },
+    {
+      "name": "a function type can list proc after another effect",
+      "pass": true,
+      "output": "a\na\n"
     }
   ],
   "main": {
