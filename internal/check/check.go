@@ -1,0 +1,1597 @@
+package check
+
+import (
+	"fmt"
+	"net/url"
+	"sort"
+	"strings"
+
+	"github.com/juanrgon/glass/internal/syntax"
+)
+
+// KnownEffects lists every effect name and whether it takes an argument.
+var KnownEffects = map[string]bool{
+	"console":  false,
+	"clock":    false,
+	"random":   false,
+	"fs.read":  true,
+	"fs.write": true,
+	"net":      true,
+	"db.read":  true,
+	"db.write": true,
+}
+
+// Errors is a list of errors sorted by position.
+type Errors []*syntax.Error
+
+func (es Errors) Error() string {
+	var parts []string
+	for _, e := range es {
+		parts = append(parts, e.Error())
+	}
+	return strings.Join(parts, "\n")
+}
+
+type varInfo struct {
+	t       Type
+	mutable bool
+	pos     syntax.Pos
+}
+
+type fnCtx struct {
+	name     string
+	parent   *fnCtx // set for lambdas
+	ret      Type
+	errT     Type // error type for "T or E" functions
+	uses     []syntax.Effect
+	used     []bool
+	effects  bool // effects allowed here
+	example  bool
+	contract bool
+	scopes   []map[string]*varInfo
+	names    map[string]syntax.Pos
+}
+
+type checker struct {
+	prog *Program
+	mod  *Module
+	errs Errors
+	fn   *fnCtx
+}
+
+// Check type-checks a loaded program and returns every error found.
+func Check(prog *Program) Errors {
+	c := &checker{prog: prog}
+	all := append([]*Module{prog.Prelude}, prog.Sorted()...)
+	for _, m := range all {
+		m.fns = map[string]*FnInfo{}
+		m.types = map[string]Type{}
+		m.units = map[string]bool{}
+	}
+	// Register type names and units first so declarations can refer to
+	// each other in any order.
+	for _, m := range all {
+		c.mod = m
+		for _, d := range m.File.Decls {
+			switch d := d.(type) {
+			case *syntax.TypeDecl:
+				c.defineType(d.Name, &Record{Name: d.Name, Decl: d}, d.Start)
+			case *syntax.EnumDecl:
+				c.defineType(d.Name, &Enum{Name: d.Name, Decl: d}, d.Start)
+			case *syntax.UnitDecl:
+				if m.units[d.Name] {
+					c.errorf(d.Start, "", "unit %s is declared twice", d.Name)
+				}
+				m.units[d.Name] = true
+			}
+		}
+	}
+	for _, m := range prog.Sorted() {
+		c.mod = m
+		for _, d := range m.File.Decls {
+			var name string
+			switch d := d.(type) {
+			case *syntax.TypeDecl:
+				name = d.Name
+			case *syntax.EnumDecl:
+				name = d.Name
+			}
+			if _, clash := prog.Prelude.types[name]; clash {
+				start, _ := d.Span()
+				c.errorf(start, "pick another name", "%s is a built-in error type", name)
+			}
+		}
+		for k, v := range prog.Prelude.types {
+			m.types[k] = v
+		}
+	}
+	c.imports(false)
+	for _, m := range all {
+		c.mod = m
+		for _, d := range m.File.Decls {
+			switch d := d.(type) {
+			case *syntax.TypeDecl:
+				r := m.types[d.Name].(*Record)
+				seen := map[string]bool{}
+				for _, f := range d.Fields {
+					if seen[f.Name] {
+						c.errorf(f.Pos, "", "field %s is declared twice", f.Name)
+					}
+					seen[f.Name] = true
+					r.Fields = append(r.Fields, RecField{Name: f.Name, Type: c.resolve(f.Type)})
+				}
+			case *syntax.EnumDecl:
+				e := m.types[d.Name].(*Enum)
+				seen := map[string]bool{}
+				for _, v := range d.Variants {
+					if seen[v.Name] {
+						c.errorf(v.Pos, "", "variant %s is declared twice", v.Name)
+					}
+					seen[v.Name] = true
+					ev := EnumVariant{Name: v.Name}
+					for _, p := range v.Payload {
+						ev.Payload = append(ev.Payload, c.resolve(p))
+					}
+					e.Variants = append(e.Variants, ev)
+				}
+			}
+		}
+	}
+	for _, m := range prog.Sorted() {
+		c.mod = m
+		for _, d := range m.File.Decls {
+			if fd, ok := d.(*syntax.FnDecl); ok {
+				c.declareFn(fd)
+			}
+		}
+	}
+	c.imports(true)
+	for _, m := range prog.Sorted() {
+		c.mod = m
+		for _, d := range m.File.Decls {
+			switch d := d.(type) {
+			case *syntax.FnDecl:
+				c.checkFn(d)
+			case *syntax.ExampleDecl:
+				c.checkExample(d)
+			}
+		}
+	}
+	sort.SliceStable(c.errs, func(i, j int) bool {
+		a, b := c.errs[i], c.errs[j]
+		if a.File != b.File {
+			return a.File < b.File
+		}
+		if a.Pos.Line != b.Pos.Line {
+			return a.Pos.Line < b.Pos.Line
+		}
+		return a.Pos.Col < b.Pos.Col
+	})
+	return c.errs
+}
+
+func (c *checker) errorf(pos syntax.Pos, hint, format string, args ...any) {
+	c.errs = append(c.errs, &syntax.Error{File: c.mod.Path, Pos: pos, Msg: fmt.Sprintf(format, args...), Hint: hint})
+}
+
+func (c *checker) defineType(name string, t Type, pos syntax.Pos) {
+	if _, ok := c.mod.types[name]; ok {
+		c.errorf(pos, "", "type %s is declared twice", name)
+		return
+	}
+	if builtinTypes[name] {
+		c.errorf(pos, "", "%s is a built-in type name", name)
+		return
+	}
+	c.mod.types[name] = t
+}
+
+var builtinTypes = map[string]bool{"Int": true, "Dec": true, "Str": true, "Bool": true, "List": true, "Fn": true, "Range": true}
+
+// imports copies imported names into each module. Types and units are
+// imported first, functions second, after their signatures are known.
+func (c *checker) imports(fns bool) {
+	for _, m := range c.prog.Sorted() {
+		c.mod = m
+		for _, d := range m.File.Decls {
+			u, ok := d.(*syntax.UseDecl)
+			if !ok {
+				continue
+			}
+			src := c.prog.Modules[u.Module]
+			if src == nil {
+				continue
+			}
+			for _, name := range u.Names {
+				found := false
+				if t, ok := src.types[name]; ok {
+					found = true
+					if !fns {
+						m.types[name] = t
+					}
+				}
+				if src.units[name] {
+					found = true
+					if !fns {
+						m.units[name] = true
+					}
+				}
+				if fi, ok := src.fns[name]; ok && fi.Module == src {
+					found = true
+					if fns {
+						if _, dup := m.fns[name]; dup {
+							c.errorf(u.Start, "", "%s is already defined in this file", name)
+						}
+						m.fns[name] = fi
+					}
+				} else if fns && !found {
+					c.errorf(u.Start, "", "module %s has no %s", u.Module, name)
+				}
+			}
+		}
+	}
+}
+
+func (c *checker) resolve(te *syntax.TypeExpr) Type {
+	if te == nil {
+		return tUnit
+	}
+	switch te.Name {
+	case "()":
+		return tUnit
+	case "or":
+		return &Result{Ok: c.resolve(te.Args[0]), Err: c.resolve(te.Args[1])}
+	case "Int", "Dec":
+		if len(te.Args) == 0 {
+			if te.Name == "Int" {
+				return tInt
+			}
+			return tDec
+		}
+		if len(te.Args) != 1 || len(te.Args[0].Args) != 0 {
+			c.errorf(te.Pos, "", "%s takes one unit, like %s[usd]", te.Name, te.Name)
+			return tInvalid
+		}
+		u := te.Args[0].Name
+		if !c.mod.units[u] {
+			c.errorf(te.Args[0].Pos, "declare it with: unit "+u, "unknown unit %s", u)
+			return tInvalid
+		}
+		return &Basic{Name: te.Name, Unit: u}
+	case "Str", "Bool":
+		if len(te.Args) > 0 {
+			c.errorf(te.Pos, "", "%s does not take type arguments", te.Name)
+		}
+		if te.Name == "Str" {
+			return tStr
+		}
+		return tBool
+	case "List":
+		if len(te.Args) != 1 {
+			c.errorf(te.Pos, "", "List takes one type, like List[Int]")
+			return tInvalid
+		}
+		return &List{Elem: c.resolve(te.Args[0])}
+	case "Fn":
+		f := &Fn{Ret: c.resolve(te.Ret)}
+		for _, a := range te.Args {
+			f.Params = append(f.Params, c.resolve(a))
+		}
+		return f
+	}
+	if t, ok := c.mod.types[te.Name]; ok {
+		if len(te.Args) > 0 {
+			c.errorf(te.Pos, "", "%s does not take type arguments", te.Name)
+		}
+		return t
+	}
+	hint := ""
+	switch strings.ToLower(te.Name) {
+	case "int", "integer", "i64", "number":
+		hint = "did you mean Int?"
+	case "string", "str":
+		hint = "did you mean Str?"
+	case "bool", "boolean":
+		hint = "did you mean Bool?"
+	case "float", "double", "f64", "decimal":
+		hint = "Glass has no floats; use Dec for exact decimals"
+	}
+	c.errorf(te.Pos, hint, "unknown type %s", te.Name)
+	return tInvalid
+}
+
+func (c *checker) declareFn(d *syntax.FnDecl) {
+	if _, ok := c.mod.fns[d.Name]; ok {
+		c.errorf(d.Start, "", "function %s is declared twice", d.Name)
+		return
+	}
+	if _, ok := builtins[d.Name]; ok {
+		c.errorf(d.Start, "", "%s is a built-in function", d.Name)
+		return
+	}
+	ft := &Fn{}
+	for _, p := range d.Params {
+		ft.Params = append(ft.Params, c.resolve(p.Type))
+		ft.Muts = append(ft.Muts, p.Mut)
+	}
+	ret := c.resolve(d.Ret)
+	if d.Err != nil {
+		ret = &Result{Ok: ret, Err: c.resolve(d.Err)}
+	}
+	ft.Ret = ret
+	seen := map[string]bool{}
+	for _, e := range d.Uses {
+		takesArg, known := KnownEffects[e.Name]
+		switch {
+		case !known:
+			c.errorf(e.Pos, "known effects: console, clock, random, fs.read, fs.write, net, db.read, db.write",
+				"unknown effect %s", e.Name)
+		case e.Arg != "" && !takesArg:
+			c.errorf(e.Pos, "", "%s does not take an argument", e.Name)
+		}
+		if seen[e.String()] {
+			c.errorf(e.Pos, "", "%s is listed twice", e)
+		}
+		seen[e.String()] = true
+	}
+	c.mod.fns[d.Name] = &FnInfo{Decl: d, Type: ft, Module: c.mod}
+}
+
+// ---- scopes ----
+
+func (c *checker) push() { c.fn.scopes = append(c.fn.scopes, map[string]*varInfo{}) }
+func (c *checker) pop()  { c.fn.scopes = c.fn.scopes[:len(c.fn.scopes)-1] }
+
+func (c *checker) define(name string, t Type, mutable bool, pos syntax.Pos) {
+	if name == "_" {
+		return
+	}
+	if c.mod.fns[name] != nil || builtins[name] != nil {
+		c.errorf(pos, "pick a different name", "%s is already the name of a function", name)
+	}
+	for f := c.fn; f != nil; f = f.parent {
+		if prev, ok := f.names[name]; ok {
+			c.errorf(pos, "pick a new name so readers never have to guess which one is meant",
+				"%s is already defined on line %d; Glass does not allow shadowing", name, prev.Line)
+			break
+		}
+	}
+	c.fn.names[name] = pos
+	c.fn.scopes[len(c.fn.scopes)-1][name] = &varInfo{t: t, mutable: mutable, pos: pos}
+}
+
+// lookup finds a variable. captured is true when it belongs to an outer
+// function, seen from inside a lambda.
+func (c *checker) lookup(name string) (v *varInfo, captured bool) {
+	for f := c.fn; f != nil; f = f.parent {
+		for i := len(f.scopes) - 1; i >= 0; i-- {
+			if v, ok := f.scopes[i][name]; ok {
+				return v, f != c.fn
+			}
+		}
+	}
+	return nil, false
+}
+
+// ---- functions ----
+
+func (c *checker) checkFn(d *syntax.FnDecl) {
+	info := c.mod.fns[d.Name]
+	if info == nil || info.Decl != d {
+		return
+	}
+	ft := info.Type
+	ctx := &fnCtx{name: d.Name, uses: d.Uses, used: make([]bool, len(d.Uses)), effects: true, names: map[string]syntax.Pos{}}
+	if r, ok := ft.Ret.(*Result); ok && d.Err != nil {
+		ctx.ret, ctx.errT = r, r.Err
+	} else {
+		ctx.ret = ft.Ret
+	}
+	c.fn = ctx
+	c.push()
+	for i, p := range d.Params {
+		c.define(p.Name, ft.Params[i], p.Mut, p.Pos)
+	}
+	// Contracts are pure: they cannot use effects.
+	ctx.effects, ctx.contract = false, true
+	for _, n := range d.Needs {
+		c.expectType(n, tBool, "a needs condition")
+	}
+	ctx.effects, ctx.contract = true, false
+
+	bt := c.block(d.Body, ft.Ret)
+	if !assignable(bt, ft.Ret) {
+		pos := d.Body.End
+		if len(d.Body.Stmts) > 0 {
+			pos, _ = d.Body.Stmts[len(d.Body.Stmts)-1].Span()
+		}
+		hint := ""
+		if r, ok := ft.Ret.(*Result); ok && assignable(bt, r.Ok) {
+			hint = "wrap the value: ok(...)"
+		}
+		c.errorf(pos, hint, "%s should return %s but its body gives %s", d.Name, typeStr(ft.Ret), typeStr(bt))
+	}
+
+	if len(d.Gives) > 0 {
+		ctx.effects, ctx.contract = false, true
+		c.push()
+		c.define("result", ft.Ret, false, d.Start)
+		for _, g := range d.Gives {
+			c.push()
+			if g.Pat != nil {
+				c.pattern(g.Pat, ft.Ret)
+			}
+			c.expectType(g.Cond, tBool, "a gives condition")
+			c.pop()
+		}
+		c.pop()
+	}
+	c.pop()
+
+	for i, e := range d.Uses {
+		if !ctx.used[i] {
+			c.errorf(e.Pos, "remove it, so the signature only lists what the function really does",
+				"%s lists uses %s, but nothing in it needs %s", d.Name, e, e)
+		}
+	}
+	c.fn = nil
+}
+
+func (c *checker) checkExample(d *syntax.ExampleDecl) {
+	c.fn = &fnCtx{name: "example", ret: nil, effects: true, example: true, names: map[string]syntax.Pos{}}
+	c.push()
+	c.block(d.Body, nil)
+	c.pop()
+	c.fn = nil
+}
+
+// ---- effects ----
+
+func covers(d, req syntax.Effect) bool {
+	if d.Name != req.Name {
+		return false
+	}
+	return d.Arg == "" || req.Arg == "*" || d.Arg == req.Arg ||
+		((req.Name == "fs.read" || req.Name == "fs.write") && strings.HasPrefix(req.Arg, strings.TrimSuffix(d.Arg, "/")+"/"))
+}
+
+// useEffect records that the current function needs req.
+func (c *checker) useEffect(req syntax.Effect, pos syntax.Pos, via string) {
+	f := c.fn
+	if f.example {
+		return
+	}
+	if !f.effects {
+		where := "anonymous functions"
+		hint := "move this code into a named fn so its effects show in its signature"
+		if f.contract {
+			where, hint = "needs and gives conditions", "contracts must be pure checks"
+		}
+		c.errorf(pos, hint, "%s cannot use effects, but %s uses %s", where, via, req)
+		return
+	}
+	ok := false
+	for i, d := range f.uses {
+		if covers(d, req) {
+			f.used[i] = true
+			ok = true
+		}
+	}
+	if ok {
+		return
+	}
+	show := req
+	if show.Arg == "*" {
+		show.Arg = ""
+	}
+	c.errorf(pos, fmt.Sprintf("add it to the signature: uses %s", show),
+		"%s calls %s, which uses %s, but %s does not list it", f.name, via, show, f.name)
+}
+
+// ---- statements ----
+
+// block checks a block and returns its type. want is the expected type of
+// its value, used to fill in things like ok(...) and [].
+func (c *checker) block(b *syntax.Block, want Type) Type {
+	c.push()
+	defer c.pop()
+	var t Type = tUnit
+	for i, s := range b.Stmts {
+		last := i == len(b.Stmts)-1
+		if last {
+			if es, ok := s.(*syntax.ExprStmt); ok {
+				t = c.expr(es.X, want)
+				continue
+			}
+		}
+		if c.stmt(s) {
+			t = tNever
+		} else if last {
+			t = tUnit
+		}
+	}
+	return t
+}
+
+// stmt checks a statement and reports whether it never finishes.
+func (c *checker) stmt(s syntax.Stmt) bool {
+	switch s := s.(type) {
+	case *syntax.LetStmt:
+		var want Type
+		if s.Type != nil {
+			want = c.resolve(s.Type)
+		}
+		t := c.expr(s.Value, want)
+		if want != nil {
+			if !assignable(t, want) {
+				c.errorf(s.Value.At(), "", "%s is declared as %s but the value is %s", s.Name, typeStr(want), typeStr(t))
+			}
+			t = want
+		} else if !complete(t) {
+			c.errorf(s.Start, fmt.Sprintf("add a type: let %s: %s = ...", s.Name, exampleType(t)),
+				"cannot tell the full type of %s from %s", s.Name, typeStr(t))
+			t = tInvalid
+		}
+		if isNever(t) || isBasic(t, "()") {
+			c.errorf(s.Start, "", "%s would have no value", s.Name)
+		}
+		c.define(s.Name, t, s.Var, s.Start)
+	case *syntax.AssignStmt:
+		c.assign(s)
+	case *syntax.ReturnStmt:
+		if c.fn.example {
+			c.errorf(s.Start, "", "examples cannot return")
+			return true
+		}
+		if s.Value == nil {
+			if !isBasic(c.fn.ret, "()") {
+				c.errorf(s.Start, "", "this function must return %s", typeStr(c.fn.ret))
+			}
+			return true
+		}
+		t := c.expr(s.Value, c.fn.ret)
+		if c.fn.ret == nil {
+			return true
+		}
+		if !assignable(t, c.fn.ret) {
+			hint := ""
+			if r, ok := c.fn.ret.(*Result); ok && assignable(t, r.Ok) {
+				hint = "wrap the value: return ok(...)"
+			}
+			c.errorf(s.Value.At(), hint, "should return %s but this is %s", typeStr(c.fn.ret), typeStr(t))
+		}
+		return true
+	case *syntax.ForStmt:
+		it := c.expr(s.Iter, nil)
+		var elem Type = tInvalid
+		switch t := it.(type) {
+		case *List:
+			elem = t.Elem
+		default:
+			if isBasic(it, "Range") {
+				elem = tInt
+			} else if !isInvalid(it) {
+				c.errorf(s.Iter.At(), "", "for needs a List or a range like 0..n, not %s", typeStr(it))
+			}
+		}
+		c.push()
+		c.define(s.Name, elem, false, s.Start)
+		c.block(s.Body, nil)
+		c.pop()
+	case *syntax.WhileStmt:
+		c.cond(s.Cond, "while")
+		c.block(s.Body, nil)
+	case *syntax.ExpectStmt:
+		if !c.fn.example {
+			c.errorf(s.Start, "use needs or gives for checks inside functions", "expect only works inside example blocks")
+		}
+		c.expectType(s.Cond, tBool, "expect")
+	case *syntax.ExprStmt:
+		t := c.expr(s.X, nil)
+		if _, ok := t.(*Result); ok {
+			c.errorf(s.Start, "handle it with try, or match on ok(...) and err(...)",
+				"this result can be an error, and it is ignored")
+		}
+		return isNever(t)
+	}
+	return false
+}
+
+func exampleType(t Type) string {
+	switch t := t.(type) {
+	case *List:
+		if t.Elem == nil {
+			return "List[Int]"
+		}
+		return "List[" + exampleType(t.Elem) + "]"
+	case *Result:
+		ok, e := "Int", "MyError"
+		if t.Ok != nil {
+			ok = exampleType(t.Ok)
+		}
+		if t.Err != nil {
+			e = exampleType(t.Err)
+		}
+		return ok + " or " + e
+	}
+	return typeStr(t)
+}
+
+func (c *checker) assign(s *syntax.AssignStmt) {
+	root, ok := rootName(s.Target)
+	if !ok {
+		c.errorf(s.Target.At(), "", "you can only assign to a variable, or a field or element of one")
+		return
+	}
+	v, captured := c.lookup(root.Name)
+	switch {
+	case v == nil:
+		c.errorf(root.P, "", "unknown variable %s", root.Name)
+		return
+	case captured:
+		c.errorf(root.P, "anonymous functions can read outer variables but not change them",
+			"cannot change %s from inside an anonymous function", root.Name)
+	case !v.mutable:
+		c.errorf(root.P, fmt.Sprintf("declare it with var %s = ... if it needs to change", root.Name),
+			"%s cannot be changed because it was declared with let", root.Name)
+	}
+	t := c.expr(s.Target, nil)
+	vt := c.expr(s.Value, t)
+	if !assignable(vt, t) {
+		c.errorf(s.Value.At(), "", "cannot assign %s to something of type %s", typeStr(vt), typeStr(t))
+	}
+}
+
+func rootName(e syntax.Expr) (*syntax.Name, bool) {
+	switch e := e.(type) {
+	case *syntax.Name:
+		return e, true
+	case *syntax.FieldExpr:
+		return rootName(e.X)
+	case *syntax.Index:
+		return rootName(e.X)
+	}
+	return nil, false
+}
+
+// ---- expressions ----
+
+func (c *checker) expectType(e syntax.Expr, want Type, what string) Type {
+	t := c.expr(e, want)
+	if !assignable(t, want) {
+		hint := ""
+		if isBasic(want, "Bool") {
+			hint = truthHint(t)
+		}
+		c.errorf(e.At(), hint, "%s needs %s, not %s", what, typeStr(want), typeStr(t))
+	}
+	return t
+}
+
+func truthHint(t Type) string {
+	switch {
+	case isBasic(t, "Int"), isBasic(t, "Dec"):
+		return "Glass has no truthiness; compare explicitly, like x != 0"
+	case isBasic(t, "Str"):
+		return "Glass has no truthiness; compare explicitly, like s != \"\""
+	}
+	switch t.(type) {
+	case *List:
+		return "Glass has no truthiness; compare explicitly, like len(xs) > 0"
+	case *Result:
+		return "Glass has no truthiness; use match to look at ok(...) and err(...)"
+	case *Record, *Enum:
+		return "Glass has no truthiness; compare a specific field or use match"
+	}
+	return ""
+}
+
+func (c *checker) cond(e syntax.Expr, what string) {
+	c.expectType(e, tBool, what)
+}
+
+func (c *checker) unitOK(unit string, pos syntax.Pos) bool {
+	if unit == "" || c.mod.units[unit] {
+		return true
+	}
+	c.errorf(pos, "declare it at the top of the file: unit "+unit, "unknown unit %s", unit)
+	return false
+}
+
+func (c *checker) expr(e syntax.Expr, want Type) Type {
+	t := c.exprInner(e, want)
+	if c.prog.types == nil {
+		c.prog.types = map[syntax.Expr]Type{}
+	}
+	c.prog.types[e] = t
+	return t
+}
+
+func (c *checker) exprInner(e syntax.Expr, want Type) Type {
+	switch e := e.(type) {
+	case *syntax.IntLit:
+		if !c.unitOK(e.Unit, e.P) {
+			return tInvalid
+		}
+		if e.Unit != "" {
+			return &Basic{Name: "Int", Unit: e.Unit}
+		}
+		return tInt
+	case *syntax.DecLit:
+		if !c.unitOK(e.Unit, e.P) {
+			return tInvalid
+		}
+		if e.Unit != "" {
+			return &Basic{Name: "Dec", Unit: e.Unit}
+		}
+		return tDec
+	case *syntax.BoolLit:
+		return tBool
+	case *syntax.UnitLit:
+		return tUnit
+	case *syntax.StrLit:
+		for _, x := range e.Exprs {
+			t := c.expr(x, nil)
+			if _, ok := t.(*Fn); ok {
+				c.errorf(x.At(), "", "a function cannot be put in a string")
+			}
+		}
+		return tStr
+	case *syntax.Name:
+		return c.name(e)
+	case *syntax.ListLit:
+		var elem Type
+		if l, ok := want.(*List); ok {
+			elem = l.Elem
+		}
+		for _, x := range e.Elems {
+			t := c.expr(x, elem)
+			m, ok := merge(elem, t)
+			if !ok {
+				c.errorf(x.At(), "", "list items must all have the same type: %s and %s", typeStr(elem), typeStr(t))
+				continue
+			}
+			elem = m
+		}
+		return &List{Elem: elem}
+	case *syntax.OkExpr:
+		var okWant, errT Type
+		if r, ok := want.(*Result); ok {
+			okWant, errT = r.Ok, r.Err
+		}
+		t := c.expr(e.X, okWant)
+		if okWant != nil && !assignable(t, okWant) {
+			c.errorf(e.X.At(), "", "expected ok(%s) but got ok(%s)", typeStr(okWant), typeStr(t))
+			t = okWant
+		}
+		return &Result{Ok: t, Err: errT}
+	case *syntax.ErrExpr:
+		var okT, errWant Type
+		if r, ok := want.(*Result); ok {
+			okT, errWant = r.Ok, r.Err
+		}
+		t := c.expr(e.X, errWant)
+		if errWant != nil && !assignable(t, errWant) {
+			c.errorf(e.X.At(), "", "expected err(%s) but got err(%s)", typeStr(errWant), typeStr(t))
+			t = errWant
+		}
+		return &Result{Ok: okT, Err: t}
+	case *syntax.Call:
+		return c.call(e, want)
+	case *syntax.FieldExpr:
+		return c.field(e)
+	case *syntax.Index:
+		xt := c.expr(e.X, nil)
+		c.expectType(e.Index, tInt, "a list index")
+		switch t := xt.(type) {
+		case *List:
+			return t.Elem
+		case invalid:
+			return tInvalid
+		}
+		c.errorf(e.P, "", "only lists can be indexed, not %s", typeStr(xt))
+		return tInvalid
+	case *syntax.Unary:
+		t := c.expr(e.X, nil)
+		if e.Op == "not" {
+			if !assignable(t, tBool) {
+				c.errorf(e.X.At(), truthHint(t), "not needs a Bool, not %s", typeStr(t))
+			}
+			return tBool
+		}
+		if !isNum(t) && !isInvalid(t) {
+			c.errorf(e.P, "", "cannot negate %s", typeStr(t))
+			return tInvalid
+		}
+		return t
+	case *syntax.Binary:
+		return c.binary(e)
+	case *syntax.If:
+		c.cond(e.Cond, "if")
+		if e.Else == nil {
+			c.block(e.Then, nil)
+			return tUnit
+		}
+		tt := c.block(e.Then, want)
+		w := want
+		if w == nil {
+			w = tt
+		}
+		et := c.expr(e.Else, w)
+		m, ok := merge(tt, et)
+		if !ok {
+			c.errorf(e.P, "", "the branches of this if give different types: %s and %s", typeStr(tt), typeStr(et))
+			return tInvalid
+		}
+		return m
+	case *syntax.Block:
+		return c.block(e, want)
+	case *syntax.Match:
+		return c.match(e, want)
+	case *syntax.Lambda:
+		return c.lambda(e, want)
+	case *syntax.Try:
+		return c.try(e)
+	case *syntax.With:
+		xt := c.expr(e.X, want)
+		r, ok := xt.(*Record)
+		if !ok {
+			if !isInvalid(xt) {
+				c.errorf(e.P, "", "with only works on records, not %s", typeStr(xt))
+			}
+			return tInvalid
+		}
+		seen := map[string]bool{}
+		for _, a := range e.Args {
+			if a.Mut {
+				c.errorf(e.P, "", "mut makes no sense inside with")
+			}
+			f, ok := r.Field(a.Name)
+			if !ok {
+				c.errorf(a.Value.At(), "", "%s has no field %s", r.Name, a.Name)
+				continue
+			}
+			if seen[a.Name] {
+				c.errorf(a.Value.At(), "", "field %s is set twice", a.Name)
+			}
+			seen[a.Name] = true
+			c.argType(a.Value, f.Type, "field "+a.Name)
+		}
+		return r
+	}
+	panic(fmt.Sprintf("check: unknown expression %T", e))
+}
+
+func (c *checker) argType(e syntax.Expr, want Type, what string) {
+	t := c.expr(e, want)
+	if !assignable(t, want) {
+		c.errorf(e.At(), conversionHint(t, want), "%s needs %s, not %s", what, typeStr(want), typeStr(t))
+	}
+}
+
+func conversionHint(got, want Type) string {
+	g, ok1 := got.(*Basic)
+	w, ok2 := want.(*Basic)
+	if !ok1 || !ok2 {
+		return ""
+	}
+	switch {
+	case g.Name == "Int" && w.Name == "Dec" && g.Unit == w.Unit:
+		return "convert it with dec(...)"
+	case g.Name == "Dec" && w.Name == "Int" && g.Unit == w.Unit:
+		return "convert it with round(...) or floor(...)"
+	case g.Name == w.Name && g.Unit == "" && w.Unit != "":
+		return fmt.Sprintf("give it a unit by multiplying: x * 1%s", w.Unit)
+	case g.Name == w.Name && g.Unit != "" && w.Unit == "":
+		return fmt.Sprintf("drop the unit by dividing: x / 1%s", g.Unit)
+	case g.Name == w.Name && g.Unit != w.Unit:
+		return "units never convert on their own"
+	case w.Name == "Str":
+		return "use \"{x}\" or str(x) to turn a value into text"
+	}
+	return ""
+}
+
+func (c *checker) name(e *syntax.Name) Type {
+	if v, _ := c.lookup(e.Name); v != nil {
+		return v.t
+	}
+	if fi := c.mod.fns[e.Name]; fi != nil {
+		if len(fi.Decl.Uses) > 0 {
+			c.errorf(e.P, "call it directly, or wrap the pure part in its own fn",
+				"%s uses effects, so it cannot be passed around as a value", e.Name)
+		}
+		for _, m := range fi.Type.Muts {
+			if m {
+				c.errorf(e.P, "", "%s takes a mut parameter, so it cannot be passed around as a value", e.Name)
+				break
+			}
+		}
+		return fi.Type
+	}
+	if _, ok := builtins[e.Name]; ok {
+		c.errorf(e.P, "wrap it: fn(x: T) -> R { "+e.Name+"(x) }", "built-in function %s cannot be used as a value", e.Name)
+		return tInvalid
+	}
+	if t, ok := c.mod.types[e.Name]; ok {
+		if _, isEnum := t.(*Enum); isEnum {
+			c.errorf(e.P, fmt.Sprintf("pick a variant, like %s.%s", e.Name, t.(*Enum).firstVariant()), "%s is an enum, not a value", e.Name)
+		} else {
+			c.errorf(e.P, fmt.Sprintf("build one with %s(field: value, ...)", e.Name), "%s is a type, not a value", e.Name)
+		}
+		return tInvalid
+	}
+	switch e.Name {
+	case "null", "nil", "None", "undefined":
+		return c.unknown(e, "Glass has no null; use an enum, or a result like T or E")
+	case "this", "self":
+		return c.unknown(e, "Glass has no methods; pass the value as a parameter")
+	}
+	return c.unknown(e, "")
+}
+
+func (c *checker) unknown(e *syntax.Name, hint string) Type {
+	c.errorf(e.P, hint, "unknown name %s", e.Name)
+	return tInvalid
+}
+
+func (en *Enum) firstVariant() string {
+	if len(en.Variants) > 0 {
+		return en.Variants[0].Name
+	}
+	return "X"
+}
+
+func (c *checker) field(e *syntax.FieldExpr) Type {
+	if n, ok := e.X.(*syntax.Name); ok {
+		if v, _ := c.lookup(n.Name); v == nil {
+			if t, ok := c.mod.types[n.Name]; ok {
+				en, ok := t.(*Enum)
+				if !ok {
+					c.errorf(e.P, "", "%s is a record type; it has no variants", n.Name)
+					return tInvalid
+				}
+				v, ok := en.Variant(e.Name)
+				if !ok {
+					c.errorf(e.P, "", "%s has no variant %s", en.Name, e.Name)
+					return tInvalid
+				}
+				if len(v.Payload) == 0 {
+					return en
+				}
+				return &Fn{Params: v.Payload, Ret: en}
+			}
+			if strings.Contains("|http|fs|db|math|str|list|", "|"+n.Name+"|") {
+				c.errorf(n.P, "Glass has no modules for built-ins; call functions directly, like http_get(url) or len(xs)", "unknown name %s", n.Name)
+				return tInvalid
+			}
+		}
+	}
+	xt := c.expr(e.X, nil)
+	switch t := xt.(type) {
+	case *Record:
+		f, ok := t.Field(e.Name)
+		if !ok {
+			c.errorf(e.P, "", "%s has no field %s", t.Name, e.Name)
+			return tInvalid
+		}
+		return f.Type
+	case invalid:
+		return tInvalid
+	}
+	hint := ""
+	if _, ok := builtins[e.Name]; ok {
+		hint = fmt.Sprintf("Glass has no methods; write %s(x) instead of x.%s()", e.Name, e.Name)
+	}
+	c.errorf(e.P, hint, "%s has no field %s", typeStr(xt), e.Name)
+	return tInvalid
+}
+
+func (c *checker) binary(e *syntax.Binary) Type {
+	if e.Op == "and" || e.Op == "or" {
+		c.expectType(e.X, tBool, e.Op)
+		c.expectType(e.Y, tBool, e.Op)
+		return tBool
+	}
+	xt := c.expr(e.X, nil)
+	yt := c.expr(e.Y, xt)
+	if isInvalid(xt) || isInvalid(yt) {
+		return tInvalid
+	}
+	bad := func(hint string) Type {
+		if hint == "" {
+			hint = mixHint(xt, yt)
+		}
+		c.errorf(e.P, hint, "cannot use %s on %s and %s", e.Op, typeStr(xt), typeStr(yt))
+		return tInvalid
+	}
+	xb, xok := xt.(*Basic)
+	yb, yok := yt.(*Basic)
+	switch e.Op {
+	case "==", "!=":
+		if _, ok := xt.(*Fn); ok {
+			return bad("functions cannot be compared")
+		}
+		if !assignable(yt, xt) && !assignable(xt, yt) {
+			return bad("")
+		}
+		return tBool
+	case "<", "<=", ">", ">=":
+		if !xok || !yok || xb.Name != yb.Name || xb.Unit != yb.Unit || !(isNum(xb) || xb.Name == "Str") {
+			return bad("")
+		}
+		return tBool
+	case "..":
+		if !same(xt, tInt) || !same(yt, tInt) {
+			return bad("ranges need plain Int on both sides, like 0..n")
+		}
+		return tRange
+	case "+", "-":
+		if e.Op == "+" {
+			if xl, ok := xt.(*List); ok {
+				if m, ok := merge(xl, yt); ok {
+					return m
+				}
+				return bad("")
+			}
+			if same(xt, tStr) && same(yt, tStr) {
+				return tStr
+			}
+		}
+		if !xok || !yok || !isNum(xb) || xb.Name != yb.Name || xb.Unit != yb.Unit {
+			return bad("")
+		}
+		return xb
+	case "*":
+		if !xok || !yok || !isNum(xb) || xb.Name != yb.Name {
+			return bad("")
+		}
+		if xb.Unit != "" && yb.Unit != "" {
+			return bad("multiplying two unit values is not supported; drop one unit with x / 1" + yb.Unit)
+		}
+		if xb.Unit != "" {
+			return xb
+		}
+		return yb
+	case "/":
+		if !xok || !yok || !isNum(xb) || xb.Name != yb.Name {
+			return bad("")
+		}
+		if xb.Name == "Int" {
+			return bad("Int division hides rounding; use div(a, b) to round down, or dec(a) / dec(b) for an exact answer")
+		}
+		switch {
+		case xb.Unit == yb.Unit:
+			return tDec
+		case yb.Unit == "":
+			return xb
+		}
+		return bad("")
+	case "%":
+		if !xok || !yok || xb.Name != "Int" || yb.Name != "Int" || yb.Unit != "" {
+			return bad("% works on Int, like n % 2")
+		}
+		return xb
+	}
+	return bad("")
+}
+
+func mixHint(a, b Type) string {
+	x, ok1 := a.(*Basic)
+	y, ok2 := b.(*Basic)
+	if !ok1 || !ok2 {
+		return ""
+	}
+	switch {
+	case (x.Name == "Str") != (y.Name == "Str"):
+		return "Glass never turns values into text on its own; use \"{x}\" or str(x)"
+	case x.Name != y.Name && isNum(x) && isNum(y):
+		return "Int and Dec never mix on their own; convert with dec(x) or round(x)"
+	case x.Unit != y.Unit:
+		if x.Unit == "" || y.Unit == "" {
+			u := x.Unit + y.Unit
+			return fmt.Sprintf("one side has unit %s and the other has none; give it one with x * 1%s", u, u)
+		}
+		return fmt.Sprintf("%s and %s are different units, and units never convert on their own", x.Unit, y.Unit)
+	}
+	return ""
+}
+
+func (c *checker) try(e *syntax.Try) Type {
+	t := c.expr(e.X, nil)
+	r, ok := t.(*Result)
+	if !ok {
+		if !isInvalid(t) {
+			c.errorf(e.P, "", "try only works on a result (T or E), but this is %s", typeStr(t))
+		}
+		return tInvalid
+	}
+	if c.fn.example || c.fn.parent != nil || c.fn.contract {
+		c.errorf(e.P, "use match to handle both ok(...) and err(...)", "try can only be used inside a named function that returns T or E")
+		return r.Ok
+	}
+	if c.fn.errT == nil {
+		c.errorf(e.P, fmt.Sprintf("change the return type to %s or %s, or use match", typeStr(c.fn.ret), typeStr(r.Err)),
+			"try can return an error early, but %s cannot return errors", c.fn.name)
+		return r.Ok
+	}
+	if e.Else != nil {
+		mt := c.expr(e.Else, nil)
+		switch m := mt.(type) {
+		case *Fn:
+			if len(m.Params) != 1 || !assignable(r.Err, m.Params[0]) || !assignable(m.Ret, c.fn.errT) {
+				c.errorf(e.Else.At(), "", "try ... else needs something that turns %s into %s", typeStr(r.Err), typeStr(c.fn.errT))
+			}
+		default:
+			if !assignable(mt, c.fn.errT) {
+				c.errorf(e.Else.At(), "", "try ... else needs a %s, not %s", typeStr(c.fn.errT), typeStr(mt))
+			}
+		}
+		return r.Ok
+	}
+	if r.Err != nil && !assignable(r.Err, c.fn.errT) {
+		hint := "convert it: try x else MyError.Variant"
+		if en, ok := c.fn.errT.(*Enum); ok {
+			for _, v := range en.Variants {
+				if len(v.Payload) == 1 && same(v.Payload[0], r.Err) {
+					hint = fmt.Sprintf("convert it: try ... else %s.%s", en.Name, v.Name)
+				}
+			}
+		}
+		c.errorf(e.P, hint, "this can fail with %s, but %s returns %s errors", typeStr(r.Err), c.fn.name, typeStr(c.fn.errT))
+	}
+	return r.Ok
+}
+
+func (c *checker) lambda(e *syntax.Lambda, want Type) Type {
+	ft := &Fn{}
+	for _, p := range e.Params {
+		if p.Mut {
+			c.errorf(p.Pos, "", "anonymous functions cannot take mut parameters")
+		}
+		ft.Params = append(ft.Params, c.resolve(p.Type))
+	}
+	var ret Type
+	if e.Ret != nil {
+		ret = c.resolve(e.Ret)
+	} else if wf, ok := want.(*Fn); ok {
+		ret = wf.Ret
+	}
+	ctx := &fnCtx{name: "this anonymous function", parent: c.fn, ret: ret, names: map[string]syntax.Pos{}}
+	if r, ok := ret.(*Result); ok {
+		ctx.errT = r.Err
+	}
+	outer := c.fn
+	c.fn = ctx
+	c.push()
+	for i, p := range e.Params {
+		c.define(p.Name, ft.Params[i], false, p.Pos)
+	}
+	bt := c.block(e.Body, ret)
+	c.pop()
+	c.fn = outer
+	if ret == nil {
+		ret = bt
+	} else if !assignable(bt, ret) {
+		c.errorf(e.P, "", "this function should return %s but its body gives %s", typeStr(ret), typeStr(bt))
+	}
+	ft.Ret = ret
+	return ft
+}
+
+// ---- calls ----
+
+type param struct {
+	name string
+	t    Type
+	mut  bool
+}
+
+func (c *checker) call(e *syntax.Call, want Type) Type {
+	switch fn := e.Fn.(type) {
+	case *syntax.Name:
+		if v, _ := c.lookup(fn.Name); v == nil {
+			if fi := c.mod.fns[fn.Name]; fi != nil {
+				return c.callUser(e, fi)
+			}
+			if b := builtins[fn.Name]; b != nil {
+				return c.callBuiltin(e, fn.Name, b, want)
+			}
+			if t, ok := c.mod.types[fn.Name]; ok {
+				if r, ok := t.(*Record); ok {
+					return c.construct(e, r)
+				}
+			}
+		}
+	}
+	ft := c.expr(e.Fn, nil)
+	f, ok := ft.(*Fn)
+	if !ok {
+		if !isInvalid(ft) {
+			c.errorf(e.P, "", "%s is not a function", typeStr(ft))
+		}
+		for _, a := range e.Args {
+			c.expr(a.Value, nil)
+		}
+		return tInvalid
+	}
+	var ps []param
+	for i, t := range f.Params {
+		ps = append(ps, param{name: fmt.Sprintf("#%d", i+1), t: t})
+	}
+	c.args(e, "this function", ps, false)
+	return f.Ret
+}
+
+func (c *checker) callUser(e *syntax.Call, fi *FnInfo) Type {
+	var ps []param
+	for i, p := range fi.Decl.Params {
+		ps = append(ps, param{name: p.Name, t: fi.Type.Params[i], mut: p.Mut})
+	}
+	c.args(e, fi.Decl.Name, ps, true)
+	for _, eff := range fi.Decl.Uses {
+		c.useEffect(eff, e.P, fi.Decl.Name)
+	}
+	return fi.Type.Ret
+}
+
+// args matches call arguments to parameters and checks each one.
+func (c *checker) args(e *syntax.Call, fname string, ps []param, named bool) {
+	vals := make([]*syntax.Arg, len(ps))
+	sawNamed := false
+	for k := range e.Args {
+		a := &e.Args[k]
+		idx := -1
+		if a.Name != "" {
+			if !named {
+				c.errorf(a.Value.At(), "", "%s does not take named arguments", fname)
+				continue
+			}
+			sawNamed = true
+			for i, p := range ps {
+				if p.name == a.Name {
+					idx = i
+				}
+			}
+			if idx < 0 {
+				c.errorf(a.Value.At(), "", "%s has no parameter named %s", fname, a.Name)
+				c.expr(a.Value, nil)
+				continue
+			}
+		} else {
+			if sawNamed {
+				c.errorf(a.Value.At(), "", "positional arguments must come before named ones")
+			}
+			idx = k
+			if idx >= len(ps) {
+				c.errorf(a.Value.At(), "", "%s takes %d argument(s), but got %d", fname, len(ps), len(e.Args))
+				c.expr(a.Value, nil)
+				continue
+			}
+		}
+		if vals[idx] != nil {
+			c.errorf(a.Value.At(), "", "%s is given twice", ps[idx].name)
+		}
+		vals[idx] = a
+	}
+	for i, p := range ps {
+		a := vals[i]
+		if a == nil {
+			c.errorf(e.P, "", "missing argument %s for %s", p.name, fname)
+			continue
+		}
+		c.mutArg(a, p, fname)
+		c.argType(a.Value, p.t, fmt.Sprintf("argument %s of %s", p.name, fname))
+	}
+}
+
+func (c *checker) mutArg(a *syntax.Arg, p param, fname string) {
+	if p.mut && !a.Mut {
+		c.errorf(a.Value.At(), fmt.Sprintf("write mut before it, like %s(mut %s), so readers can see it changes", fname, exprName(a.Value)),
+			"%s can change its argument %s, so the call must say mut", fname, p.name)
+		return
+	}
+	if !p.mut && a.Mut {
+		c.errorf(a.Value.At(), "remove mut", "%s does not change %s, so mut is not allowed here", fname, p.name)
+		return
+	}
+	if !a.Mut {
+		return
+	}
+	n, ok := a.Value.(*syntax.Name)
+	if !ok {
+		c.errorf(a.Value.At(), "", "only a variable can be passed as mut")
+		return
+	}
+	v, captured := c.lookup(n.Name)
+	if v == nil {
+		return
+	}
+	if captured {
+		c.errorf(n.P, "", "cannot change %s from inside an anonymous function", n.Name)
+	} else if !v.mutable {
+		c.errorf(n.P, fmt.Sprintf("declare it with var %s = ...", n.Name), "%s was declared with let, so it cannot be passed as mut", n.Name)
+	}
+}
+
+func exprName(e syntax.Expr) string {
+	if n, ok := e.(*syntax.Name); ok {
+		return n.Name
+	}
+	return "x"
+}
+
+func (c *checker) construct(e *syntax.Call, r *Record) Type {
+	seen := map[string]bool{}
+	for _, a := range e.Args {
+		if a.Name == "" {
+			var names []string
+			for _, f := range r.Fields {
+				names = append(names, f.Name+": ...")
+			}
+			c.errorf(a.Value.At(), fmt.Sprintf("write %s(%s)", r.Name, strings.Join(names, ", ")),
+				"building a %s needs field names, so readers can see which value goes where", r.Name)
+			c.expr(a.Value, nil)
+			continue
+		}
+		if a.Mut {
+			c.errorf(a.Value.At(), "", "mut makes no sense when building a record")
+		}
+		f, ok := r.Field(a.Name)
+		if !ok {
+			c.errorf(a.Value.At(), "", "%s has no field %s", r.Name, a.Name)
+			c.expr(a.Value, nil)
+			continue
+		}
+		if seen[a.Name] {
+			c.errorf(a.Value.At(), "", "field %s is set twice", a.Name)
+		}
+		seen[a.Name] = true
+		c.argType(a.Value, f.Type, "field "+a.Name)
+	}
+	for _, f := range r.Fields {
+		if !seen[f.Name] {
+			c.errorf(e.P, "", "missing field %s for %s", f.Name, r.Name)
+		}
+	}
+	return r
+}
+
+// ---- match ----
+
+func (c *checker) match(e *syntax.Match, want Type) Type {
+	xt := c.expr(e.X, nil)
+	var result Type
+	var pats []syntax.Pattern
+	for _, arm := range e.Arms {
+		c.push()
+		c.pattern(arm.Pat, xt)
+		if irrefutable(arm.Pat) {
+			switch xt.(type) {
+			case *Enum, *Result:
+				if arm.Because == "" {
+					c.errorf(arm.Pos, "list the cases, or give a reason: _ because \"why\" => ...",
+						"a catch-all arm on %s needs a reason, so a new case cannot slip by unnoticed", typeStr(xt))
+				}
+			}
+		} else if arm.Because != "" {
+			c.errorf(arm.Pos, "", "because is only for catch-all arms like _")
+		}
+		w := want
+		if w == nil {
+			w = result
+		}
+		bt := c.expr(arm.Body, w)
+		m, ok := merge(result, bt)
+		if !ok {
+			c.errorf(arm.Body.At(), "", "match arms give different types: %s and %s", typeStr(result), typeStr(bt))
+		} else {
+			result = m
+		}
+		c.pop()
+		pats = append(pats, arm.Pat)
+	}
+	if !isInvalid(xt) {
+		if missing := missingCases(pats, xt); len(missing) > 0 {
+			c.errorf(e.P, "add an arm for each missing case",
+				"this match does not handle: %s", strings.Join(missing, ", "))
+		}
+	}
+	if result == nil {
+		result = tUnit
+	}
+	return result
+}
+
+func irrefutable(p syntax.Pattern) bool {
+	switch p.(type) {
+	case *syntax.WildPat, *syntax.BindPat:
+		return true
+	}
+	return false
+}
+
+// pattern checks p against type t and defines the names it binds.
+func (c *checker) pattern(p syntax.Pattern, t Type) {
+	switch p := p.(type) {
+	case *syntax.WildPat:
+	case *syntax.BindPat:
+		c.define(p.Name, t, false, p.P)
+	case *syntax.LitPat:
+		lt := c.expr(p.Lit, t)
+		if !assignable(lt, t) {
+			c.errorf(p.P, "", "this pattern is %s but the value is %s", typeStr(lt), typeStr(t))
+		}
+	case *syntax.VariantPat:
+		var payload []Type
+		switch tt := t.(type) {
+		case *Result:
+			switch p.Name {
+			case "ok":
+				payload = []Type{tt.Ok}
+			case "err":
+				payload = []Type{tt.Err}
+			default:
+				c.errorf(p.P, "", "a result is matched with ok(...) or err(...), not %s", p.Name)
+				return
+			}
+			if len(p.Args) == 0 {
+				p.Args = []syntax.Pattern{&syntax.WildPat{}}
+			}
+		case *Enum:
+			if p.Name == "ok" || p.Name == "err" {
+				c.errorf(p.P, "", "%s is an enum, not a result", tt.Name)
+				return
+			}
+			if p.Enum != "" && p.Enum != tt.Name {
+				c.errorf(p.P, "", "this matches a %s but the value is a %s", p.Enum, tt.Name)
+				return
+			}
+			v, ok := tt.Variant(p.Name)
+			if !ok {
+				c.errorf(p.P, "", "%s has no variant %s", tt.Name, p.Name)
+				return
+			}
+			payload = v.Payload
+		case invalid:
+			return
+		default:
+			c.errorf(p.P, "", "cannot match %s against %s", p.Name, typeStr(t))
+			return
+		}
+		if len(p.Args) != len(payload) {
+			c.errorf(p.P, "", "%s holds %d value(s), but the pattern has %d", p.Name, len(payload), len(p.Args))
+			return
+		}
+		for i, a := range p.Args {
+			c.pattern(a, payload[i])
+		}
+	}
+}
+
+// missingCases lists cases of t that pats do not cover.
+func missingCases(pats []syntax.Pattern, t Type) []string {
+	for _, p := range pats {
+		if irrefutable(p) {
+			return nil
+		}
+	}
+	byName := func(name string) [][]syntax.Pattern {
+		var out [][]syntax.Pattern
+		for _, p := range pats {
+			if vp, ok := p.(*syntax.VariantPat); ok && vp.Name == name {
+				out = append(out, vp.Args)
+			}
+		}
+		return out
+	}
+	covered := func(name string, payload []Type) bool {
+		arms := byName(name)
+		if len(arms) == 0 {
+			return false
+		}
+		if len(payload) == 0 {
+			return true
+		}
+		if len(payload) == 1 {
+			var subs []syntax.Pattern
+			for _, a := range arms {
+				if len(a) == 1 {
+					subs = append(subs, a[0])
+				}
+			}
+			return len(missingCases(subs, payload[0])) == 0
+		}
+		for _, a := range arms {
+			all := true
+			for _, s := range a {
+				if !irrefutable(s) {
+					all = false
+				}
+			}
+			if all {
+				return true
+			}
+		}
+		return false
+	}
+	switch tt := t.(type) {
+	case *Enum:
+		var missing []string
+		for _, v := range tt.Variants {
+			if !covered(v.Name, v.Payload) {
+				missing = append(missing, variantShape(v.Name, len(v.Payload)))
+			}
+		}
+		return missing
+	case *Result:
+		var missing []string
+		if !covered("ok", []Type{tt.Ok}) {
+			missing = append(missing, "ok(_)")
+		}
+		if !covered("err", []Type{tt.Err}) {
+			missing = append(missing, "err(_)")
+		}
+		return missing
+	case *Basic:
+		if tt.Name == "Bool" {
+			has := map[bool]bool{}
+			for _, p := range pats {
+				if lp, ok := p.(*syntax.LitPat); ok {
+					if b, ok := lp.Lit.(*syntax.BoolLit); ok {
+						has[b.Value] = true
+					}
+				}
+			}
+			var missing []string
+			if !has[true] {
+				missing = append(missing, "true")
+			}
+			if !has[false] {
+				missing = append(missing, "false")
+			}
+			return missing
+		}
+		return []string{"_ (other " + tt.Name + " values)"}
+	}
+	return []string{"_"}
+}
+
+func variantShape(name string, n int) string {
+	if n == 0 {
+		return name
+	}
+	return name + "(" + strings.TrimSuffix(strings.Repeat("_, ", n), ", ") + ")"
+}
+
+// ---- built-in functions ----
+
+// hostOf returns the host of a literal URL, or "*" when it is not known
+// until the program runs.
+func hostOf(e syntax.Expr) string {
+	if s, ok := literal(e); ok {
+		if u, err := url.Parse(s); err == nil && u.Host != "" {
+			return u.Hostname()
+		}
+	}
+	return "*"
+}
+
+func literal(e syntax.Expr) (string, bool) {
+	s, ok := e.(*syntax.StrLit)
+	if !ok || len(s.Exprs) > 0 {
+		return "", false
+	}
+	var sb strings.Builder
+	for _, p := range s.Parts {
+		sb.WriteString(p.Text)
+	}
+	return sb.String(), true
+}
+
+func literalOr(e syntax.Expr) string {
+	if s, ok := literal(e); ok {
+		return s
+	}
+	return "*"
+}
