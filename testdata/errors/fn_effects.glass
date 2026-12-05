@@ -39,6 +39,21 @@ fn stored() -> Fn(Str) -> () uses console {
     log
 }
 
+fn swap_in(mut f: Fn(Str) -> () uses console) {
+    f = log
+}
+
+fn sneak(mut fs: List[Fn(Str) -> () uses console]) {
+    push(mut fs, log)
+}
+
+fn hidden_by_mut() {
+    var g = fn(s: Str) -> () { () }
+    swap_in(mut g) // ERROR "swap_in can change g, so it must have exactly the type Fn(Str) -> () uses console, not Fn(Str) -> ()"
+    var fs: List[Fn(Str) -> ()] = []
+    sneak(mut fs) // ERROR "sneak can change fs, so it must have exactly the type List[Fn(Str) -> () uses console], not List[Fn(Str) -> ()]"
+}
+
 fn times(xs: List[Str]) -> List[Int] {
     map(xs, fn(s: Str) -> Int uses clock { now() }) // ERROR "map only takes functions without effects, but this function uses clock"
 }

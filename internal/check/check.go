@@ -2062,6 +2062,30 @@ func (c *checker) args(e *syntax.Call, fname string, ps []param, named bool, bin
 		}
 		c.mutArg(a, p, fname)
 		c.inferArg(a.Value, p.t, binds, fmt.Sprintf("argument %s of %s", p.name, fname))
+		c.mutExact(a, p, binds, fname)
+	}
+}
+
+// mutExact requires a mut argument to have exactly the parameter's type.
+// A function with fewer effects fits where more are allowed, but through
+// mut the callee could put a function with more effects back into the
+// caller's variable, where its type would no longer show them.
+func (c *checker) mutExact(a *syntax.Arg, p param, binds map[*TypeVar]Type, fname string) {
+	if !p.mut || !a.Mut {
+		return
+	}
+	n, ok := a.Value.(*syntax.Name)
+	if !ok {
+		return
+	}
+	v, _ := c.lookup(n.Name)
+	if v == nil || isInvalid(v.t) {
+		return
+	}
+	want := Subst(p.t, binds)
+	if complete(want) && assignable(v.t, want) && !same(v.t, want) {
+		c.errorf(a.Value.At(), fmt.Sprintf("declare it with the same type: var %s: %s = ...", n.Name, typeStr(want)),
+			"%s can change %s, so it must have exactly the type %s, not %s", fname, n.Name, typeStr(want), typeStr(v.t))
 	}
 }
 
