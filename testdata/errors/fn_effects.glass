@@ -1,0 +1,44 @@
+fn log(s: Str)
+    uses console
+{
+    print(s)
+}
+
+fn each(xs: List[Str], f: Fn(Str) -> () uses console)
+    uses console
+{
+    for x in xs {
+        f(x)
+    }
+}
+
+fn quiet_each(xs: List[Str], f: Fn(Str) -> () uses console) {
+    for x in xs {
+        f(x) // ERROR "quiet_each calls f, which uses console, but quiet_each does not list it"
+    }
+}
+
+fn pure_each(xs: List[Str], f: Fn(Str) -> ()) {
+    for x in xs {
+        f(x)
+    }
+}
+
+fn hides(xs: List[Str]) {
+    pure_each(xs, log) // ERROR "argument f of pure_each needs Fn(Str) -> (), not Fn(Str) -> () uses console"
+}
+
+fn narrow(xs: List[Str]) {
+    let f = fn(s: Str) -> () uses console, clock { print(s) } // ERROR "this anonymous function lists uses clock, but nothing in it needs clock"
+}
+
+fn bad_type(f: Fn() -> () uses magic) { // ERROR "unknown effect magic"
+}
+
+fn stored() -> Fn(Str) -> () uses console {
+    log
+}
+
+fn times(xs: List[Str]) -> List[Int] {
+    map(xs, fn(s: Str) -> Int uses clock { now() }) // ERROR "map only takes functions without effects, but this function uses clock"
+}

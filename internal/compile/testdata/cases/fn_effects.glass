@@ -1,0 +1,39 @@
+type Reporter {
+    name: Str
+    send: Fn(Str) -> () uses console
+}
+
+fn shout(s: Str)
+    uses console
+{
+    print(upper(s))
+}
+
+fn each(xs: List[Str], f: Fn(Str) -> () uses console)
+    uses console
+{
+    for x in xs {
+        f(x)
+    }
+}
+
+fn report(r: Reporter, msg: Str)
+    uses console
+{
+    r.send("{r.name}: {msg}")
+}
+
+fn twice(f: Fn(Int) -> Int, n: Int) -> Int {
+    f(f(n))
+}
+
+fn main()
+    uses console
+{
+    each(["a", "b"], shout)
+    each(["c"], fn(s: Str) -> () uses console { print("<{s}>") })
+    let quiet = fn(s: Str) -> () { () }
+    each(["d"], quiet)
+    report(Reporter(name: "ops", send: shout), "up")
+    print(twice(fn(n: Int) -> Int { n * 3 }, 2))
+}

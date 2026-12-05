@@ -402,6 +402,17 @@ func (c *checker) fnArg(e syntax.Expr, params []Type, ret Type, fname string) *F
 		c.errorf(e.At(), "", "%s needs a function like %s, not %s", fname, w, f)
 		return nil
 	}
+	if len(f.Uses) > 0 {
+		// Built-ins run the function out of sight, so its effects would not
+		// show at the call.
+		what := "this function"
+		if n, ok := e.(*syntax.Name); ok {
+			what = n.Name
+		}
+		c.errorf(e.At(), "use a for loop, so the effect shows in the function that runs it",
+			"%s only takes functions without effects, but %s uses %s", fname, what, effectsStr(f.Uses))
+		return nil
+	}
 	return f
 }
 

@@ -224,7 +224,7 @@ func Subst(t Type, m map[*TypeVar]Type) Type {
 	case *Result:
 		return &Result{Ok: Subst(t.Ok, m), Err: Subst(t.Err, m)}
 	case *Fn:
-		f := &Fn{Muts: t.Muts, Ret: Subst(t.Ret, m)}
+		f := &Fn{Muts: t.Muts, Ret: Subst(t.Ret, m), Uses: t.Uses}
 		for _, p := range t.Params {
 			f.Params = append(f.Params, Subst(p, m))
 		}
@@ -399,6 +399,7 @@ type Fn struct {
 	Params []Type
 	Muts   []bool
 	Ret    Type
+	Uses   []syntax.Effect // what calling it may touch
 }
 
 func (f *Fn) String() string {
@@ -410,7 +411,36 @@ func (f *Fn) String() string {
 		}
 		ps = append(ps, s)
 	}
-	return "Fn(" + strings.Join(ps, ", ") + ") -> " + typeStr(f.Ret)
+	s := "Fn(" + strings.Join(ps, ", ") + ") -> " + typeStr(f.Ret)
+	if len(f.Uses) > 0 {
+		s += " uses " + effectsStr(f.Uses)
+	}
+	return s
+}
+
+func effectsStr(es []syntax.Effect) string {
+	var parts []string
+	for _, e := range es {
+		parts = append(parts, e.String())
+	}
+	return strings.Join(parts, ", ")
+}
+
+// effectsWithin reports whether every effect in src is allowed by dst. A
+// function that touches less fits where more is allowed.
+func effectsWithin(src, dst []syntax.Effect) bool {
+	for _, s := range src {
+		ok := false
+		for _, d := range dst {
+			if covers(d, s) {
+				ok = true
+			}
+		}
+		if !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // never is the type of code that does not finish, like return.
@@ -543,7 +573,8 @@ func same(a, b Type) bool {
 		return ok && same(a.Ok, b.Ok) && same(a.Err, b.Err)
 	case *Fn:
 		b, ok := b.(*Fn)
-		return ok && same(a.Ret, b.Ret) && allSame(a.Params, b.Params)
+		return ok && same(a.Ret, b.Ret) && allSame(a.Params, b.Params) &&
+			effectsWithin(a.Uses, b.Uses) && effectsWithin(b.Uses, a.Uses)
 	case *Record:
 		b, ok := b.(*Record)
 		return ok && a.Base() == b.Base() && allSame(a.Args, b.Args)
@@ -581,6 +612,9 @@ func assignable(src, dst Type) bool {
 	case *Enum:
 		d, ok := dst.(*Enum)
 		return ok && s.Base() == d.Base() && allAssignable(s.Args, d.Args)
+	case *Fn:
+		d, ok := dst.(*Fn)
+		return ok && same(s.Ret, d.Ret) && allSame(s.Params, d.Params) && effectsWithin(s.Uses, d.Uses)
 	}
 	return same(src, dst)
 }

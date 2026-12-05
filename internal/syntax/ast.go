@@ -146,6 +146,7 @@ type TypeExpr struct {
 	Name string      // Int, Str, List, Order, Fn, or "()"
 	Args []*TypeExpr // List[Int], Int[usd]; for Fn, the params
 	Ret  *TypeExpr   // for Fn
+	Uses []Effect    // for Fn: what calling it may touch
 	Pos  Pos
 }
 
@@ -366,11 +367,13 @@ type Block struct {
 	End   Pos
 }
 
-// Lambda is fn(x: Int) -> Int { ... }. Lambdas cannot use effects.
+// Lambda is fn(x: Int) -> Int { ... }. Like a named function, it lists
+// the effects it uses: fn(s: Str) -> () uses console { print(s) }.
 type Lambda struct {
 	at
 	Params []Param
 	Ret    *TypeExpr
+	Uses   []Effect
 	Body   *Block
 }
 

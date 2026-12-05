@@ -31,11 +31,11 @@ fn sneaky() {
 }
 
 fn hidden(xs: List[Str]) -> List[()] {
-    map(xs, shout) // ERROR "shout uses effects, so it cannot be passed around as a value"
+    map(xs, shout) // ERROR "map only takes functions without effects, but shout uses console"
 }
 
 fn in_lambda(xs: List[Str]) -> List[()] {
-    map(xs, fn(x: Str) -> () { print(x) }) // ERROR "anonymous functions cannot use effects"
+    map(xs, fn(x: Str) -> () { print(x) }) // ERROR "this anonymous function calls print, which uses console, but does not list it"
 }
 
 fn checked(n: Int) -> Int
