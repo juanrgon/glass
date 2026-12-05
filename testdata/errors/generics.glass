@@ -1,0 +1,64 @@
+type Pair[A, B] {
+    first: A
+    second: B
+}
+
+enum Maybe[T] {
+    Just(T)
+    Nothing
+}
+
+type Box[T, T] { // ERROR "type parameter T is listed twice"
+    item: T
+}
+
+type Holder[Pair] { // ERROR "Pair is already the name of a type"
+    item: Int
+}
+
+fn first[T](xs: List[T]) -> T {
+    xs[0]
+}
+
+fn biggest[T](a: T, b: T) -> T {
+    if a > b { // ERROR "T can be any type, so generic code can only compare it with == and !="
+        a
+    } else {
+        b
+    }
+}
+
+fn total[T](xs: List[T]) -> Int {
+    sum(xs) // ERROR "sum needs a list of Int or Dec"
+}
+
+fn ignored[T](n: Int) -> Int { // ERROR "type parameter T is not used"
+    n
+}
+
+fn keep[T](x: T) -> Int {
+    x // ERROR "keep should return Int but its body gives T"
+}
+
+fn bad_pair(p: Pair[Int]) -> Int { // ERROR "Pair takes 2 type argument(s), but got 1"
+    0
+}
+
+fn plain(p: Pair) -> Int { // ERROR "Pair takes 2 type argument(s), but got 0"
+    0
+}
+
+fn funcs(m: Maybe[Fn(Int) -> Int]) -> Int { // ERROR "a type argument cannot be a function type"
+    0
+}
+
+fn uses_values() -> Int {
+    let f = first // ERROR "first is generic, so it cannot be passed around as a value"
+    let n = first([]) // ERROR "cannot tell what T is in this use of first"
+    let nothing = Maybe.Nothing // ERROR "cannot tell the full type of nothing"
+    let make = Maybe.Just // ERROR "Maybe is generic, so Maybe.Just cannot be passed around as a value"
+    let p: Pair[Int, Str] = Pair(first: "a", second: "b") // ERROR "field first needs Int, not Str"
+    let m: Maybe[Int] = Maybe.Just("x") // ERROR "argument #1 of Maybe.Just needs Int, not Str"
+    let s: Str = first([1, 2]) // ERROR "s is declared as Str but the value is Int"
+    0
+}

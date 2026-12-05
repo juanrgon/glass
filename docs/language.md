@@ -166,6 +166,44 @@ can read names around them but can't change them, and can't use effects.
 
 Run `glass builtins` to see the built-in functions.
 
+## Generics
+
+A function, record or enum can take type parameters in square brackets.
+Here `T` stands for whatever type the caller uses:
+
+```glass
+fn last[T](xs: List[T]) -> T
+    needs len(xs) > 0
+{
+    xs[len(xs) - 1]
+}
+```
+
+```glass
+type Shelf[T] {
+    label: Str
+    items: List[T]
+}
+```
+
+You never write the type at the call. Glass works it out from the
+values, so `last([1, 2, 3])` gives an `Int` and `last(["a", "b"])` gives
+a `Str`. When the values don't say, give the name a type:
+
+```glass
+    let empty: Shelf[Book] = Shelf(label: "new", items: [])
+```
+
+Generic code can't know what `T` is, so it can only pass `T` values
+around, store them, print them and compare them with `==` and `!=`. A
+type argument can't be a function type.
+
+A generic function can't be passed around as a value. Wrap it in an
+anonymous function with the types you need.
+
+Generic code is compiled once for each set of types it is used with, so
+it runs as fast as code written for one type.
+
 ## Errors
 
 A function that can fail returns `T or E`. `ok(x)` is success and

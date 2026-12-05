@@ -25,6 +25,10 @@
       "pass": true
     },
     {
+      "name": "generics",
+      "pass": true
+    },
+    {
       "name": "files are not available in examples",
       "pass": true
     }

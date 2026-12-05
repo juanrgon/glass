@@ -57,6 +57,35 @@ type checker struct {
 	mod  *Module
 	errs Errors
 	fn   *fnCtx
+
+	// tparams holds the type parameters of the declaration being checked.
+	tparams map[string]*TypeVar
+	nextVar int
+}
+
+// typeParams makes type variables for a declaration's type parameters.
+func (c *checker) typeParams(tps []syntax.TypeParam) []*TypeVar {
+	var out []*TypeVar
+	seen := map[string]bool{}
+	for _, tp := range tps {
+		if seen[tp.Name] {
+			c.errorf(tp.Pos, "", "type parameter %s is listed twice", tp.Name)
+		}
+		seen[tp.Name] = true
+		if _, clash := c.mod.types[tp.Name]; clash || builtinTypes[tp.Name] {
+			c.errorf(tp.Pos, "pick a short name like T that is not a type", "%s is already the name of a type", tp.Name)
+		}
+		c.nextVar++
+		out = append(out, &TypeVar{Name: tp.Name, id: c.nextVar})
+	}
+	return out
+}
+
+func (c *checker) setTypeParams(tvs []*TypeVar) {
+	c.tparams = map[string]*TypeVar{}
+	for _, tv := range tvs {
+		c.tparams[tv.Name] = tv
+	}
 }
 
 // Check type-checks a loaded program and returns every error found.
@@ -78,6 +107,23 @@ func Check(prog *Program) Errors {
 				c.defineType(d.Name, &Record{Name: d.Name, Decl: d, Module: m.Name}, d.Start)
 			case *syntax.EnumDecl:
 				c.defineType(d.Name, &Enum{Name: d.Name, Decl: d, Module: m.Name}, d.Start)
+			}
+		}
+	}
+	// Type parameters are made after every type name is known, so a
+	// parameter that clashes with a type declared later is still caught.
+	for _, m := range all {
+		c.mod = m
+		for _, d := range m.File.Decls {
+			switch d := d.(type) {
+			case *syntax.TypeDecl:
+				if r, ok := m.types[d.Name].(*Record); ok && r.Decl == d {
+					r.Params = c.typeParams(d.TypeParams)
+				}
+			case *syntax.EnumDecl:
+				if e, ok := m.types[d.Name].(*Enum); ok && e.Decl == d {
+					e.Params = c.typeParams(d.TypeParams)
+				}
 			case *syntax.UnitDecl:
 				if m.units[d.Name] {
 					c.errorf(d.Start, "", "unit %s is declared twice", d.Name)
@@ -111,17 +157,26 @@ func Check(prog *Program) Errors {
 		for _, d := range m.File.Decls {
 			switch d := d.(type) {
 			case *syntax.TypeDecl:
-				r := m.types[d.Name].(*Record)
+				r, ok := m.types[d.Name].(*Record)
+				if !ok || r.Decl != d {
+					continue
+				}
+				c.setTypeParams(r.Params)
 				seen := map[string]bool{}
 				for _, f := range d.Fields {
 					if seen[f.Name] {
 						c.errorf(f.Pos, "", "field %s is declared twice", f.Name)
 					}
 					seen[f.Name] = true
-					r.Fields = append(r.Fields, RecField{Name: f.Name, Type: c.resolve(f.Type)})
+					r.fields = append(r.fields, RecField{Name: f.Name, Type: c.resolve(f.Type)})
 				}
+				r.filled = true
 			case *syntax.EnumDecl:
-				e := m.types[d.Name].(*Enum)
+				e, ok := m.types[d.Name].(*Enum)
+				if !ok || e.Decl != d {
+					continue
+				}
+				c.setTypeParams(e.Params)
 				seen := map[string]bool{}
 				for _, v := range d.Variants {
 					if seen[v.Name] {
@@ -132,9 +187,11 @@ func Check(prog *Program) Errors {
 					for _, p := range v.Payload {
 						ev.Payload = append(ev.Payload, c.resolve(p))
 					}
-					e.Variants = append(e.Variants, ev)
+					e.variants = append(e.variants, ev)
 				}
+				e.filled = true
 			}
+			c.tparams = nil
 		}
 	}
 	for _, m := range prog.Sorted() {
@@ -279,11 +336,47 @@ func (c *checker) resolve(te *syntax.TypeExpr) Type {
 		}
 		return f
 	}
-	if t, ok := c.mod.types[te.Name]; ok {
+	if tv, ok := c.tparams[te.Name]; ok {
 		if len(te.Args) > 0 {
-			c.errorf(te.Pos, "", "%s does not take type arguments", te.Name)
+			c.errorf(te.Pos, "", "%s is a type parameter; it does not take type arguments", te.Name)
 		}
-		return t
+		return tv
+	}
+	if t, ok := c.mod.types[te.Name]; ok {
+		var params []*TypeVar
+		switch t := t.(type) {
+		case *Record:
+			params = t.Params
+		case *Enum:
+			params = t.Params
+		}
+		if len(params) == 0 {
+			if len(te.Args) > 0 {
+				c.errorf(te.Pos, "", "%s does not take type arguments", te.Name)
+			}
+			return t
+		}
+		if len(te.Args) != len(params) {
+			var names []string
+			for _, p := range params {
+				names = append(names, p.Name)
+			}
+			c.errorf(te.Pos, fmt.Sprintf("write it like %s[%s]", te.Name, strings.Join(names, ", ")),
+				"%s takes %d type argument(s), but got %d", te.Name, len(params), len(te.Args))
+			return tInvalid
+		}
+		var args []Type
+		for _, a := range te.Args {
+			at := c.resolve(a)
+			c.typeArgOK(at, a.Pos)
+			args = append(args, at)
+		}
+		switch t := t.(type) {
+		case *Record:
+			return instRecord(t, args)
+		case *Enum:
+			return instEnum(t, args)
+		}
 	}
 	hint := ""
 	switch strings.ToLower(te.Name) {
@@ -300,6 +393,17 @@ func (c *checker) resolve(te *syntax.TypeExpr) Type {
 	return tInvalid
 }
 
+// typeArgOK reports an error when a type argument holds a function.
+// Generic code may compare and print its values, which functions do not
+// allow.
+func (c *checker) typeArgOK(t Type, pos syntax.Pos) bool {
+	if hasFn(t) {
+		c.errorf(pos, "", "a type argument cannot be a function type, but this is %s", typeStr(t))
+		return false
+	}
+	return true
+}
+
 func (c *checker) declareFn(d *syntax.FnDecl) {
 	if _, ok := c.mod.fns[d.Name]; ok {
 		c.errorf(d.Start, "", "function %s is declared twice", d.Name)
@@ -309,6 +413,9 @@ func (c *checker) declareFn(d *syntax.FnDecl) {
 		c.errorf(d.Start, "", "%s is a built-in function", d.Name)
 		return
 	}
+	tvs := c.typeParams(d.TypeParams)
+	c.setTypeParams(tvs)
+	defer func() { c.tparams = nil }()
 	ft := &Fn{}
 	for _, p := range d.Params {
 		ft.Params = append(ft.Params, c.resolve(p.Type))
@@ -319,6 +426,12 @@ func (c *checker) declareFn(d *syntax.FnDecl) {
 		ret = &Result{Ok: ret, Err: c.resolve(d.Err)}
 	}
 	ft.Ret = ret
+	for _, tv := range tvs {
+		if !mentions(ft, tv) {
+			c.errorf(d.Start, "remove it, or use it in a parameter type",
+				"type parameter %s is not used by any parameter or the result of %s", tv.Name, d.Name)
+		}
+	}
 	seen := map[string]bool{}
 	for _, e := range d.Uses {
 		takesArg, known := KnownEffects[e.Name]
@@ -334,7 +447,41 @@ func (c *checker) declareFn(d *syntax.FnDecl) {
 		}
 		seen[e.String()] = true
 	}
-	c.mod.fns[d.Name] = &FnInfo{Decl: d, Type: ft, Module: c.mod}
+	c.mod.fns[d.Name] = &FnInfo{Decl: d, Type: ft, Module: c.mod, TypeParams: tvs}
+}
+
+// mentions reports whether t refers to the type parameter tv.
+func mentions(t Type, tv *TypeVar) bool {
+	switch t := t.(type) {
+	case *TypeVar:
+		return t == tv
+	case *List:
+		return mentions(t.Elem, tv)
+	case *Map:
+		return mentions(t.Key, tv) || mentions(t.Val, tv)
+	case *Result:
+		return mentions(t.Ok, tv) || mentions(t.Err, tv)
+	case *Fn:
+		for _, p := range t.Params {
+			if mentions(p, tv) {
+				return true
+			}
+		}
+		return mentions(t.Ret, tv)
+	case *Record:
+		for _, a := range t.Args {
+			if mentions(a, tv) {
+				return true
+			}
+		}
+	case *Enum:
+		for _, a := range t.Args {
+			if mentions(a, tv) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ---- scopes ----
@@ -377,6 +524,8 @@ func (c *checker) checkFn(d *syntax.FnDecl) {
 		return
 	}
 	ft := info.Type
+	c.setTypeParams(info.TypeParams)
+	defer func() { c.tparams = nil }()
 	ctx := &fnCtx{name: d.Name, uses: d.Uses, used: make([]bool, len(d.Uses)), effects: true}
 	if r, ok := ft.Ret.(*Result); ok && d.Err != nil {
 		ctx.ret, ctx.errT = r, r.Err
@@ -791,7 +940,7 @@ func (c *checker) exprInner(e syntax.Expr, want Type) Type {
 	case *syntax.Call:
 		return c.call(e, want)
 	case *syntax.FieldExpr:
-		return c.field(e)
+		return c.field(e, want)
 	case *syntax.Index:
 		xt := c.expr(e.X, nil)
 		c.expectType(e.Index, tInt, "a list index")
@@ -921,6 +1070,11 @@ func (c *checker) name(e *syntax.Name) Type {
 				break
 			}
 		}
+		if len(fi.TypeParams) > 0 {
+			c.errorf(e.P, "wrap it in an anonymous function with the types you need, like fn(x: Int) -> Int { "+e.Name+"(x) }",
+				"%s is generic, so it cannot be passed around as a value", e.Name)
+			return tInvalid
+		}
 		return fi.Type
 	}
 	if _, ok := builtins[e.Name]; ok {
@@ -950,13 +1104,13 @@ func (c *checker) unknown(e *syntax.Name, hint string) Type {
 }
 
 func (en *Enum) firstVariant() string {
-	if len(en.Variants) > 0 {
-		return en.Variants[0].Name
+	if vs := en.Variants(); len(vs) > 0 {
+		return vs[0].Name
 	}
 	return "X"
 }
 
-func (c *checker) field(e *syntax.FieldExpr) Type {
+func (c *checker) field(e *syntax.FieldExpr, want Type) Type {
 	if n, ok := e.X.(*syntax.Name); ok {
 		if v, _ := c.lookup(n.Name); v == nil {
 			if t, ok := c.mod.types[n.Name]; ok {
@@ -969,6 +1123,20 @@ func (c *checker) field(e *syntax.FieldExpr) Type {
 				if !ok {
 					c.errorf(e.P, "", "%s has no variant %s", en.Name, e.Name)
 					return tInvalid
+				}
+				if en.Generic() {
+					if len(v.Payload) > 0 {
+						c.errorf(e.P, fmt.Sprintf("call it, like %s.%s(...), or wrap it in an anonymous function", en.Name, v.Name),
+							"%s is generic, so %s.%s cannot be passed around as a value", en.Name, en.Name, v.Name)
+						return tInvalid
+					}
+					// The type arguments come from where the value goes,
+					// like let x: Option[Int] = Option.None.
+					args := make([]Type, len(en.Params))
+					if w, ok := want.(*Enum); ok && w.Base() == en {
+						copy(args, w.Args)
+					}
+					return instEnum(en, args)
 				}
 				if len(v.Payload) == 0 {
 					return en
@@ -1015,6 +1183,11 @@ func (c *checker) binary(e *syntax.Binary) Type {
 	bad := func(hint string) Type {
 		if hint == "" {
 			hint = mixHint(xt, yt)
+		}
+		for _, t := range []Type{xt, yt} {
+			if tv, ok := t.(*TypeVar); ok {
+				hint = fmt.Sprintf("%s can be any type, so generic code can only compare it with == and !=", tv.Name)
+			}
 		}
 		c.errorf(e.P, hint, "cannot use %s on %s and %s", e.Op, typeStr(xt), typeStr(yt))
 		return tInvalid
@@ -1150,7 +1323,7 @@ func (c *checker) try(e *syntax.Try) Type {
 	if r.Err != nil && !assignable(r.Err, c.fn.errT) {
 		hint := "convert it: try x else MyError.Variant"
 		if en, ok := c.fn.errT.(*Enum); ok {
-			for _, v := range en.Variants {
+			for _, v := range en.Variants() {
 				if len(v.Payload) == 1 && same(v.Payload[0], r.Err) {
 					hint = fmt.Sprintf("convert it: try ... else %s.%s", en.Name, v.Name)
 				}
@@ -1210,16 +1383,20 @@ func (c *checker) call(e *syntax.Call, want Type) Type {
 	case *syntax.Name:
 		if v, _ := c.lookup(fn.Name); v == nil {
 			if fi := c.mod.fns[fn.Name]; fi != nil {
-				return c.callUser(e, fi)
+				return c.callUser(e, fi, want)
 			}
 			if b := builtins[fn.Name]; b != nil {
 				return c.callBuiltin(e, fn.Name, b, want)
 			}
 			if t, ok := c.mod.types[fn.Name]; ok {
 				if r, ok := t.(*Record); ok {
-					return c.construct(e, r)
+					return c.construct(e, r, want)
 				}
 			}
+		}
+	case *syntax.FieldExpr:
+		if en, v, ok := c.variantOf(fn); ok && en.Generic() && len(v.Payload) > 0 {
+			return c.callVariant(e, fn, en, v, want)
 		}
 	}
 	ft := c.expr(e.Fn, nil)
@@ -1237,24 +1414,107 @@ func (c *checker) call(e *syntax.Call, want Type) Type {
 	for i, t := range f.Params {
 		ps = append(ps, param{name: fmt.Sprintf("#%d", i+1), t: t})
 	}
-	c.args(e, "this function", ps, false)
+	c.args(e, "this function", ps, false, nil)
 	return f.Ret
 }
 
-func (c *checker) callUser(e *syntax.Call, fi *FnInfo) Type {
+func (c *checker) callUser(e *syntax.Call, fi *FnInfo, want Type) Type {
 	var ps []param
 	for i, p := range fi.Decl.Params {
 		ps = append(ps, param{name: p.Name, t: fi.Type.Params[i], mut: p.Mut})
 	}
-	c.args(e, fi.Decl.Name, ps, true)
+	binds := freshBinds(fi.TypeParams)
+	c.args(e, fi.Decl.Name, ps, true, binds)
 	for _, eff := range fi.Decl.Uses {
 		c.useEffect(eff, e.P, fi.Decl.Name)
 	}
-	return fi.Type.Ret
+	if binds == nil {
+		return fi.Type.Ret
+	}
+	// What is still unknown may come from where the result goes, like
+	// let xs: List[Int] = empty().
+	unify(fi.Type.Ret, want, binds)
+	args := c.solved(fi.TypeParams, binds, e.P, fi.Decl.Name)
+	if c.prog.typeArgs == nil {
+		c.prog.typeArgs = map[*syntax.Call][]Type{}
+	}
+	c.prog.typeArgs[e] = args
+	return Subst(fi.Type.Ret, bindings(fi.TypeParams, args))
 }
 
-// args matches call arguments to parameters and checks each one.
-func (c *checker) args(e *syntax.Call, fname string, ps []param, named bool) {
+// variantOf finds the enum variant a name like Option.Some refers to.
+func (c *checker) variantOf(e *syntax.FieldExpr) (*Enum, EnumVariant, bool) {
+	n, ok := e.X.(*syntax.Name)
+	if !ok {
+		return nil, EnumVariant{}, false
+	}
+	if v, _ := c.lookup(n.Name); v != nil {
+		return nil, EnumVariant{}, false
+	}
+	en, ok := c.mod.types[n.Name].(*Enum)
+	if !ok {
+		return nil, EnumVariant{}, false
+	}
+	v, ok := en.Variant(e.Name)
+	return en, v, ok
+}
+
+// callVariant builds a value of a generic enum, like Option.Some(3),
+// working out the type arguments from the values.
+func (c *checker) callVariant(e *syntax.Call, fn *syntax.FieldExpr, en *Enum, v EnumVariant, want Type) Type {
+	binds := freshBinds(en.Params)
+	if w, ok := want.(*Enum); ok && w.Base() == en {
+		unifyArgs(selfArgs(en.Params), w.Args, binds)
+	}
+	var ps []param
+	for i, t := range v.Payload {
+		ps = append(ps, param{name: fmt.Sprintf("#%d", i+1), t: t})
+	}
+	name := en.Name + "." + v.Name
+	c.args(e, name, ps, false, binds)
+	args := c.solved(en.Params, binds, e.P, name)
+	ret := instEnum(en, args)
+	m := bindings(en.Params, args)
+	c.prog.types[fn] = &Fn{Params: substAll(v.Payload, m), Ret: ret}
+	return ret
+}
+
+// freshBinds starts type inference for a generic declaration. It returns
+// nil when there is nothing to infer.
+func freshBinds(params []*TypeVar) map[*TypeVar]Type {
+	if len(params) == 0 {
+		return nil
+	}
+	binds := map[*TypeVar]Type{}
+	for _, p := range params {
+		binds[p] = nil
+	}
+	return binds
+}
+
+// solved returns the inferred type arguments, reporting the ones that
+// could not be worked out.
+func (c *checker) solved(params []*TypeVar, binds map[*TypeVar]Type, pos syntax.Pos, what string) []Type {
+	args := make([]Type, len(params))
+	for i, p := range params {
+		t := binds[p]
+		switch {
+		case t == nil || !complete(t):
+			c.errorf(pos, "give the value a type, like let x: List[Int] = ...",
+				"cannot tell what %s is in this use of %s", p.Name, what)
+			t = tInvalid
+		case !c.typeArgOK(t, pos):
+			t = tInvalid
+		}
+		args[i] = t
+	}
+	return args
+}
+
+// args matches call arguments to parameters and checks each one. For a
+// generic function, binds holds its type parameters and collects what
+// each argument says about them.
+func (c *checker) args(e *syntax.Call, fname string, ps []param, named bool, binds map[*TypeVar]Type) {
 	vals := make([]*syntax.Arg, len(ps))
 	sawNamed := false
 	for k := range e.Args {
@@ -1299,7 +1559,22 @@ func (c *checker) args(e *syntax.Call, fname string, ps []param, named bool) {
 			continue
 		}
 		c.mutArg(a, p, fname)
-		c.argType(a.Value, p.t, fmt.Sprintf("argument %s of %s", p.name, fname))
+		c.inferArg(a.Value, p.t, binds, fmt.Sprintf("argument %s of %s", p.name, fname))
+	}
+}
+
+// inferArg checks a value against a parameter type that may mention type
+// parameters in binds, and records what the value says about them.
+func (c *checker) inferArg(e syntax.Expr, pt Type, binds map[*TypeVar]Type, what string) {
+	if binds == nil {
+		c.argType(e, pt, what)
+		return
+	}
+	t := c.expr(e, Subst(pt, binds))
+	unify(pt, t, binds)
+	want := Subst(pt, binds)
+	if !assignable(t, want) {
+		c.errorf(e.At(), conversionHint(t, want), "%s needs %s, not %s", what, typeStr(want), typeStr(t))
 	}
 }
 
@@ -1339,14 +1614,18 @@ func exprName(e syntax.Expr) string {
 	return "x"
 }
 
-func (c *checker) construct(e *syntax.Call, r *Record) Type {
+func (c *checker) construct(e *syntax.Call, r *Record, want Type) Type {
+	binds := freshBinds(r.Params)
+	if w, ok := want.(*Record); ok && w.Base() == r && binds != nil {
+		unifyArgs(selfArgs(r.Params), w.Args, binds)
+	}
 	seen := map[string]bool{}
 	positional := false
 	for _, a := range e.Args {
 		if a.Name == "" {
 			if !positional {
 				var names []string
-				for _, f := range r.Fields {
+				for _, f := range r.Fields() {
 					names = append(names, f.Name+": ...")
 				}
 				c.errorf(a.Value.At(), fmt.Sprintf("write %s(%s)", r.Name, strings.Join(names, ", ")),
@@ -1369,14 +1648,17 @@ func (c *checker) construct(e *syntax.Call, r *Record) Type {
 			c.errorf(a.Value.At(), "", "field %s is set twice", a.Name)
 		}
 		seen[a.Name] = true
-		c.argType(a.Value, f.Type, "field "+a.Name)
+		c.inferArg(a.Value, f.Type, binds, "field "+a.Name)
 	}
-	for _, f := range r.Fields {
+	for _, f := range r.Fields() {
 		if !seen[f.Name] && !positional {
 			c.errorf(e.P, "", "missing field %s for %s", f.Name, r.Name)
 		}
 	}
-	return r
+	if binds == nil {
+		return r
+	}
+	return instRecord(r, c.solved(r.Params, binds, e.P, r.Name))
 }
 
 // ---- match ----
@@ -1540,7 +1822,7 @@ func missingCases(pats []syntax.Pattern, t Type) []string {
 	switch tt := t.(type) {
 	case *Enum:
 		var missing []string
-		for _, v := range tt.Variants {
+		for _, v := range tt.Variants() {
 			if !covered(v.Name, v.Payload) {
 				missing = append(missing, variantShape(v.Name, len(v.Payload)))
 			}

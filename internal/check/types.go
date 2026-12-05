@@ -30,12 +30,31 @@ type List struct{ Elem Type }
 
 func (l *List) String() string { return "List[" + typeStr(l.Elem) + "]" }
 
+// TypeVar is a type parameter, like T in fn first[T](xs: List[T]) -> T.
+// Inside the generic declaration it stands for a type the caller picks.
+type TypeVar struct {
+	Name string
+	id   int
+}
+
+func (v *TypeVar) String() string { return v.Name }
+
 // Record is a user-defined record type.
+//
+// A generic record like Pair[A, B] is declared once, with Params, and
+// each use like Pair[Int, Str] is an instance whose Origin is the
+// declaration and whose Args are the type arguments. An argument is nil
+// when it is not known yet.
 type Record struct {
 	Name   string
-	Fields []RecField
 	Decl   *syntax.TypeDecl
 	Module string
+	Params []*TypeVar
+	Origin *Record
+	Args   []Type
+
+	fields []RecField
+	filled bool
 }
 
 // RecField is one field of a record.
@@ -44,11 +63,35 @@ type RecField struct {
 	Type Type
 }
 
-func (r *Record) String() string { return r.Name }
+func (r *Record) String() string { return r.Name + argsStr(r.Args) }
+
+// Base returns the declaration a record comes from.
+func (r *Record) Base() *Record {
+	if r.Origin != nil {
+		return r.Origin
+	}
+	return r
+}
+
+// Fields returns the record's fields, with type arguments filled in.
+func (r *Record) Fields() []RecField {
+	if r.Origin == nil || r.filled {
+		return r.fields
+	}
+	m := bindings(r.Origin.Params, r.Args)
+	var fs []RecField
+	for _, f := range r.Origin.fields {
+		fs = append(fs, RecField{Name: f.Name, Type: Subst(f.Type, m)})
+	}
+	if r.Origin.filled {
+		r.fields, r.filled = fs, true
+	}
+	return fs
+}
 
 // Field returns the field with the given name.
 func (r *Record) Field(name string) (RecField, bool) {
-	for _, f := range r.Fields {
+	for _, f := range r.Fields() {
 		if f.Name == name {
 			return f, true
 		}
@@ -56,12 +99,17 @@ func (r *Record) Field(name string) (RecField, bool) {
 	return RecField{}, false
 }
 
-// Enum is a user-defined enum.
+// Enum is a user-defined enum. Generic enums work like generic records.
 type Enum struct {
-	Name     string
-	Variants []EnumVariant
-	Decl     *syntax.EnumDecl
-	Module   string
+	Name   string
+	Decl   *syntax.EnumDecl
+	Module string
+	Params []*TypeVar
+	Origin *Enum
+	Args   []Type
+
+	variants []EnumVariant
+	filled   bool
 }
 
 // EnumVariant is one variant of an enum.
@@ -70,16 +118,218 @@ type EnumVariant struct {
 	Payload []Type
 }
 
-func (e *Enum) String() string { return e.Name }
+func (e *Enum) String() string { return e.Name + argsStr(e.Args) }
+
+// Base returns the declaration an enum comes from.
+func (e *Enum) Base() *Enum {
+	if e.Origin != nil {
+		return e.Origin
+	}
+	return e
+}
+
+// Variants returns the enum's variants, with type arguments filled in.
+func (e *Enum) Variants() []EnumVariant {
+	if e.Origin == nil || e.filled {
+		return e.variants
+	}
+	m := bindings(e.Origin.Params, e.Args)
+	var vs []EnumVariant
+	for _, v := range e.Origin.variants {
+		nv := EnumVariant{Name: v.Name}
+		for _, p := range v.Payload {
+			nv.Payload = append(nv.Payload, Subst(p, m))
+		}
+		vs = append(vs, nv)
+	}
+	if e.Origin.filled {
+		e.variants, e.filled = vs, true
+	}
+	return vs
+}
 
 // Variant returns the variant with the given name.
 func (e *Enum) Variant(name string) (EnumVariant, bool) {
-	for _, v := range e.Variants {
+	for _, v := range e.Variants() {
 		if v.Name == name {
 			return v, true
 		}
 	}
 	return EnumVariant{}, false
+}
+
+// Generic reports whether a declaration has type parameters.
+func (r *Record) Generic() bool { return len(r.Base().Params) > 0 }
+
+// Generic reports whether a declaration has type parameters.
+func (e *Enum) Generic() bool { return len(e.Base().Params) > 0 }
+
+func argsStr(args []Type) string {
+	if len(args) == 0 {
+		return ""
+	}
+	var parts []string
+	for _, a := range args {
+		parts = append(parts, typeStr(a))
+	}
+	return "[" + strings.Join(parts, ", ") + "]"
+}
+
+func bindings(params []*TypeVar, args []Type) map[*TypeVar]Type {
+	m := map[*TypeVar]Type{}
+	for i, p := range params {
+		if i < len(args) {
+			m[p] = args[i]
+		}
+	}
+	return m
+}
+
+func instRecord(base *Record, args []Type) *Record {
+	return &Record{Name: base.Name, Decl: base.Decl, Module: base.Module, Origin: base, Args: args}
+}
+
+func instEnum(base *Enum, args []Type) *Enum {
+	return &Enum{Name: base.Name, Decl: base.Decl, Module: base.Module, Origin: base, Args: args}
+}
+
+// selfArgs returns a declaration's own parameters as type arguments, for
+// uses like Pair[A, B] inside the declaration of Pair.
+func selfArgs(params []*TypeVar) []Type {
+	args := make([]Type, len(params))
+	for i, p := range params {
+		args[i] = p
+	}
+	return args
+}
+
+// Subst replaces type parameters in t using m. A parameter that maps to
+// nil becomes unknown; one missing from m stays as it is.
+func Subst(t Type, m map[*TypeVar]Type) Type {
+	if len(m) == 0 {
+		return t
+	}
+	switch t := t.(type) {
+	case *TypeVar:
+		if r, ok := m[t]; ok {
+			return r
+		}
+		return t
+	case *List:
+		return &List{Elem: Subst(t.Elem, m)}
+	case *Map:
+		return &Map{Key: Subst(t.Key, m), Val: Subst(t.Val, m)}
+	case *Result:
+		return &Result{Ok: Subst(t.Ok, m), Err: Subst(t.Err, m)}
+	case *Fn:
+		f := &Fn{Muts: t.Muts, Ret: Subst(t.Ret, m)}
+		for _, p := range t.Params {
+			f.Params = append(f.Params, Subst(p, m))
+		}
+		return f
+	case *Record:
+		if t.Origin == nil {
+			return t
+		}
+		return instRecord(t.Origin, substAll(t.Args, m))
+	case *Enum:
+		if t.Origin == nil {
+			return t
+		}
+		return instEnum(t.Origin, substAll(t.Args, m))
+	}
+	return t
+}
+
+func substAll(ts []Type, m map[*TypeVar]Type) []Type {
+	out := make([]Type, len(ts))
+	for i, t := range ts {
+		out[i] = Subst(t, m)
+	}
+	return out
+}
+
+// unify matches a type that has parameters (pat) against a known type,
+// recording what each parameter in binds must be. It never reports
+// errors; the caller checks the filled-in type afterwards.
+func unify(pat, actual Type, binds map[*TypeVar]Type) {
+	if actual == nil || isInvalid(actual) || isNever(actual) {
+		return
+	}
+	switch p := pat.(type) {
+	case *TypeVar:
+		if _, mine := binds[p]; !mine {
+			return
+		}
+		if m, ok := merge(binds[p], actual); ok {
+			binds[p] = m
+		}
+	case *List:
+		if a, ok := actual.(*List); ok {
+			unify(p.Elem, a.Elem, binds)
+		}
+	case *Map:
+		if a, ok := actual.(*Map); ok {
+			unify(p.Key, a.Key, binds)
+			unify(p.Val, a.Val, binds)
+		}
+	case *Result:
+		if a, ok := actual.(*Result); ok {
+			unify(p.Ok, a.Ok, binds)
+			unify(p.Err, a.Err, binds)
+		}
+	case *Fn:
+		if a, ok := actual.(*Fn); ok && len(a.Params) == len(p.Params) {
+			for i := range p.Params {
+				unify(p.Params[i], a.Params[i], binds)
+			}
+			unify(p.Ret, a.Ret, binds)
+		}
+	case *Record:
+		if a, ok := actual.(*Record); ok && a.Base() == p.Base() {
+			unifyArgs(p.Args, a.Args, binds)
+		}
+	case *Enum:
+		if a, ok := actual.(*Enum); ok && a.Base() == p.Base() {
+			unifyArgs(p.Args, a.Args, binds)
+		}
+	}
+}
+
+func unifyArgs(pats, actual []Type, binds map[*TypeVar]Type) {
+	for i := range pats {
+		if i < len(actual) {
+			unify(pats[i], actual[i], binds)
+		}
+	}
+}
+
+// hasFn reports whether a type holds a function anywhere.
+func hasFn(t Type) bool {
+	switch t := t.(type) {
+	case *Fn:
+		return true
+	case *List:
+		return hasFn(t.Elem)
+	case *Map:
+		return hasFn(t.Key) || hasFn(t.Val)
+	case *Result:
+		return hasFn(t.Ok) || hasFn(t.Err)
+	case *Record:
+		return anyFn(t.Args)
+	case *Enum:
+		return anyFn(t.Args)
+	}
+	return false
+}
+
+func anyFn(ts []Type) bool {
+	for _, t := range ts {
+		if hasFn(t) {
+			return true
+		}
+	}
+	return false
 }
 
 // Result is "T or E". A nil side is not known yet.
@@ -152,17 +402,66 @@ func complete(t Type) bool {
 		return false
 	case *List:
 		return complete(t.Elem)
+	case *Map:
+		return complete(t.Key) && complete(t.Val)
 	case *Result:
 		return complete(t.Ok) && complete(t.Err)
 	case *Fn:
-		for _, p := range t.Params {
-			if !complete(p) {
-				return false
-			}
-		}
-		return complete(t.Ret)
+		return allComplete(t.Params) && complete(t.Ret)
+	case *Record:
+		return allComplete(t.Args)
+	case *Enum:
+		return allComplete(t.Args)
 	}
 	return true
+}
+
+func allComplete(ts []Type) bool {
+	for _, t := range ts {
+		if !complete(t) {
+			return false
+		}
+	}
+	return true
+}
+
+func allSame(a, b []Type) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !same(a[i], b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func allAssignable(src, dst []Type) bool {
+	if len(src) != len(dst) {
+		return false
+	}
+	for i := range src {
+		if !assignable(src[i], dst[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func mergeAll(a, b []Type) ([]Type, bool) {
+	if len(a) != len(b) {
+		return nil, false
+	}
+	out := make([]Type, len(a))
+	for i := range a {
+		m, ok := merge(a[i], b[i])
+		if !ok {
+			return nil, false
+		}
+		out[i] = m
+	}
+	return out, true
 }
 
 // same reports whether two types are identical.
@@ -174,20 +473,21 @@ func same(a, b Type) bool {
 	case *List:
 		b, ok := b.(*List)
 		return ok && same(a.Elem, b.Elem)
+	case *Map:
+		b, ok := b.(*Map)
+		return ok && same(a.Key, b.Key) && same(a.Val, b.Val)
 	case *Result:
 		b, ok := b.(*Result)
 		return ok && same(a.Ok, b.Ok) && same(a.Err, b.Err)
 	case *Fn:
 		b, ok := b.(*Fn)
-		if !ok || len(a.Params) != len(b.Params) || !same(a.Ret, b.Ret) {
-			return false
-		}
-		for i := range a.Params {
-			if !same(a.Params[i], b.Params[i]) {
-				return false
-			}
-		}
-		return true
+		return ok && same(a.Ret, b.Ret) && allSame(a.Params, b.Params)
+	case *Record:
+		b, ok := b.(*Record)
+		return ok && a.Base() == b.Base() && allSame(a.Args, b.Args)
+	case *Enum:
+		b, ok := b.(*Enum)
+		return ok && a.Base() == b.Base() && allSame(a.Args, b.Args)
 	case nil:
 		return b == nil
 	}
@@ -204,9 +504,18 @@ func assignable(src, dst Type) bool {
 	case *List:
 		d, ok := dst.(*List)
 		return ok && assignable(s.Elem, d.Elem)
+	case *Map:
+		d, ok := dst.(*Map)
+		return ok && assignable(s.Key, d.Key) && assignable(s.Val, d.Val)
 	case *Result:
 		d, ok := dst.(*Result)
 		return ok && assignable(s.Ok, d.Ok) && assignable(s.Err, d.Err)
+	case *Record:
+		d, ok := dst.(*Record)
+		return ok && s.Base() == d.Base() && allAssignable(s.Args, d.Args)
+	case *Enum:
+		d, ok := dst.(*Enum)
+		return ok && s.Base() == d.Base() && allAssignable(s.Args, d.Args)
 	}
 	return same(src, dst)
 }
@@ -235,6 +544,34 @@ func merge(a, b Type) (Type, bool) {
 		o, ok1 := merge(at.Ok, bt.Ok)
 		e, ok2 := merge(at.Err, bt.Err)
 		return &Result{Ok: o, Err: e}, ok1 && ok2
+	case *Map:
+		bt, ok := b.(*Map)
+		if !ok {
+			return nil, false
+		}
+		k, ok1 := merge(at.Key, bt.Key)
+		v, ok2 := merge(at.Val, bt.Val)
+		return &Map{Key: k, Val: v}, ok1 && ok2
+	case *Record:
+		bt, ok := b.(*Record)
+		if !ok || at.Base() != bt.Base() || at.Origin == nil {
+			return a, same(a, b)
+		}
+		args, ok := mergeAll(at.Args, bt.Args)
+		if !ok {
+			return nil, false
+		}
+		return instRecord(at.Origin, args), true
+	case *Enum:
+		bt, ok := b.(*Enum)
+		if !ok || at.Base() != bt.Base() || at.Origin == nil {
+			return a, same(a, b)
+		}
+		args, ok := mergeAll(at.Args, bt.Args)
+		if !ok {
+			return nil, false
+		}
+		return instEnum(at.Origin, args), true
 	}
 	return a, same(a, b)
 }

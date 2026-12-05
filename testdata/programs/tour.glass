@@ -73,6 +73,17 @@ fn longest(books: List[Book]) -> List[Str] {
     map(big, fn(b: Book) -> Str { b.title })
 }
 
+fn last[T](xs: List[T]) -> T
+    needs len(xs) > 0
+{
+    xs[len(xs) - 1]
+}
+
+type Shelf[T] {
+    label: Str
+    items: List[T]
+}
+
 fn main()
     uses console
 {
@@ -126,6 +137,15 @@ example "lambdas" {
     ]
     expect longest(books) == ["Dune"]
     expect describe(Shape.Circle(1)) == "a shape"
+}
+
+example "generics" {
+    expect last([1, 2, 3]) == 3
+    expect last(["a", "b"]) == "b"
+    let shelf = Shelf(label: "sci-fi", items: ["Dune", "Hyperion"])
+    expect last(shelf.items) == "Hyperion"
+    let empty: Shelf[Book] = Shelf(label: "new", items: [])
+    expect len(empty.items) == 0
 }
 
 example "files are not available in examples" {

@@ -1,0 +1,29 @@
+{
+  "examples": [
+    {
+      "name": "generic functions",
+      "pass": true
+    },
+    {
+      "name": "generic records",
+      "pass": true,
+      "output": "Pair(first: Pair(first: 1, second: \"one\"), second: [Pair(first: \"one\", second: 1)])\n"
+    },
+    {
+      "name": "generic enums",
+      "pass": true,
+      "output": "Maybe.Just([1, 2])\n"
+    },
+    {
+      "name": "mut and results in generic code",
+      "pass": true
+    },
+    {
+      "name": "a broken needs in generic code",
+      "pass": false,
+      "errors": [
+        "testdata/cases/generics.glass:21:19: first was called with a broken needs condition: len(xs) > 0\n    len(xs) is 0\n    at first, called from example \"a broken needs in generic code\" at testdata/cases/generics.glass:174:16"
+      ]
+    }
+  ]
+}

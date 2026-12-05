@@ -255,7 +255,7 @@ func (p *parser) typeDecl() Decl {
 	if !isUpper(name.Text) {
 		p.fail(name.Pos, "", "type names start with a capital letter")
 	}
-	d := &TypeDecl{Name: name.Text}
+	d := &TypeDecl{Name: name.Text, TypeParams: p.typeParams()}
 	p.expect("{")
 	p.skipNewlines()
 	for !p.is("}") {
@@ -281,7 +281,7 @@ func (p *parser) enumDecl() Decl {
 	if !isUpper(name.Text) {
 		p.fail(name.Pos, "", "enum names start with a capital letter")
 	}
-	d := &EnumDecl{Name: name.Text}
+	d := &EnumDecl{Name: name.Text, TypeParams: p.typeParams()}
 	p.expect("{")
 	p.skipNewlines()
 	for !p.is("}") {
@@ -313,6 +313,30 @@ func (p *parser) enumDecl() Decl {
 	return d
 }
 
+// typeParams parses the optional type parameters of a generic declaration:
+// [T] or [K, V].
+func (p *parser) typeParams() []TypeParam {
+	if !p.accept("[") {
+		return nil
+	}
+	var tps []TypeParam
+	for !p.is("]") {
+		t := p.ident()
+		if !isUpper(t.Text) {
+			p.fail(t.Pos, "", "type parameter names start with a capital letter, like T")
+		}
+		tps = append(tps, TypeParam{Name: t.Text, Pos: t.Pos})
+		if !p.accept(",") {
+			break
+		}
+	}
+	end := p.expect("]")
+	if len(tps) == 0 {
+		p.fail(end.Pos, "", "[] needs at least one type parameter, like [T]")
+	}
+	return tps
+}
+
 func (p *parser) params() []Param {
 	p.expect("(")
 	var ps []Param
@@ -332,7 +356,7 @@ func (p *parser) params() []Param {
 func (p *parser) fnDecl() Decl {
 	start := p.next().Pos
 	name := p.ident()
-	d := &FnDecl{Name: name.Text}
+	d := &FnDecl{Name: name.Text, TypeParams: p.typeParams()}
 	d.Params = p.params()
 	if p.accept("->") {
 		d.Ret = p.typeExpr()

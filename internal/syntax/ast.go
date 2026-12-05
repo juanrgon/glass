@@ -43,11 +43,19 @@ type Field struct {
 	Pos  Pos
 }
 
+// TypeParam is a type parameter of a generic declaration, like T in
+// fn first[T](xs: List[T]) -> T.
+type TypeParam struct {
+	Name string
+	Pos  Pos
+}
+
 // TypeDecl declares a record type.
 type TypeDecl struct {
 	span
-	Name   string
-	Fields []Field
+	Name       string
+	TypeParams []TypeParam
+	Fields     []Field
 }
 
 // Variant is one case of an enum.
@@ -60,8 +68,9 @@ type Variant struct {
 // EnumDecl declares an enum.
 type EnumDecl struct {
 	span
-	Name     string
-	Variants []Variant
+	Name       string
+	TypeParams []TypeParam
+	Variants   []Variant
 }
 
 // Param is a function parameter.
@@ -97,14 +106,15 @@ type Gives struct {
 // FnDecl declares a function.
 type FnDecl struct {
 	span
-	Name   string
-	Params []Param
-	Ret    *TypeExpr // nil means ()
-	Err    *TypeExpr // set for "T or E" results
-	Uses   []Effect
-	Needs  []Expr
-	Gives  []Gives
-	Body   *Block
+	Name       string
+	TypeParams []TypeParam
+	Params     []Param
+	Ret        *TypeExpr // nil means ()
+	Err        *TypeExpr // set for "T or E" results
+	Uses       []Effect
+	Needs      []Expr
+	Gives      []Gives
+	Body       *Block
 }
 
 // ExampleDecl is a named example that runs as a test.

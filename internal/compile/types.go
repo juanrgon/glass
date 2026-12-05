@@ -37,9 +37,9 @@ func (g *gen) key(t check.Type) string {
 	case *check.Result:
 		return "Res[" + g.key(t.Ok) + "," + g.key(t.Err) + "]"
 	case *check.Record:
-		return "R:" + t.Module + "." + t.String()
+		return "R:" + t.Module + "." + t.Name + g.argKeys(t.Args)
 	case *check.Enum:
-		return "E:" + t.Module + "." + t.String()
+		return "E:" + t.Module + "." + t.Name + g.argKeys(t.Args)
 	case *check.Fn:
 		var ps []string
 		for _, p := range t.Params {
@@ -53,6 +53,17 @@ func (g *gen) key(t check.Type) string {
 		return "()"
 	}
 	panic(fmt.Sprintf("compile: unexpected type %T", t))
+}
+
+func (g *gen) argKeys(args []check.Type) string {
+	if len(args) == 0 {
+		return ""
+	}
+	var ks []string
+	for _, a := range args {
+		ks = append(ks, g.key(a))
+	}
+	return "[" + strings.Join(ks, ",") + "]"
 }
 
 // id returns a small number for a type, used in generated names.
@@ -123,14 +134,14 @@ func (g *gen) gotype(t check.Type) string {
 }
 
 func (g *gen) recordType(r *check.Record) string {
-	name := fmt.Sprintf("R%d_%s", g.id(r), ident(r.String()))
+	name := fmt.Sprintf("R%d_%s", g.id(r), ident(r.Name))
 	if g.declared[name] {
 		return name
 	}
 	g.declared[name] = true
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "// %s\ntype %s struct {\n", r, name)
-	for _, f := range r.Fields {
+	for _, f := range r.Fields() {
 		fmt.Fprintf(&sb, "\tF_%s %s\n", f.Name, g.gotype(f.Type))
 	}
 	sb.WriteString("}\n\n")
@@ -140,14 +151,14 @@ func (g *gen) recordType(r *check.Record) string {
 
 func (g *gen) enumType(e *check.Enum) string {
 	n := g.id(e)
-	name := fmt.Sprintf("E%d_%s", n, ident(e.String()))
+	name := fmt.Sprintf("E%d_%s", n, ident(e.Name))
 	if g.declared[name] {
 		return name
 	}
 	g.declared[name] = true
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "// %s\ntype %s interface{ tag%d() int }\n\n", e, name, n)
-	for i, v := range e.Variants {
+	for i, v := range e.Variants() {
 		vt := name + "_" + v.Name
 		fmt.Fprintf(&sb, "type %s struct {", vt)
 		for k, p := range v.Payload {
@@ -168,7 +179,7 @@ func (g *gen) variant(e *check.Enum, name string) string { return g.enumType(e) 
 func (g *gen) tag(e *check.Enum) string { return fmt.Sprintf("tag%d()", g.id(e)) }
 
 func variantIndex(e *check.Enum, name string) int {
-	for i, v := range e.Variants {
+	for i, v := range e.Variants() {
 		if v.Name == name {
 			return i
 		}
@@ -178,29 +189,36 @@ func variantIndex(e *check.Enum, name string) int {
 
 // hasContainers reports whether values of t hold a list or map, which must
 // be shared when copied.
-func hasContainers(t check.Type) bool { return containers(t, map[check.Type]bool{}) }
+func (g *gen) hasContainers(t check.Type) bool { return g.containers(t, map[string]bool{}) }
 
-func containers(t check.Type, seen map[check.Type]bool) bool {
-	if seen[t] {
-		return false
-	}
+// containers walks t. seen is keyed by type key, not pointer, because a
+// recursive generic enum makes a new instance each time it is unfolded.
+func (g *gen) containers(t check.Type, seen map[string]bool) bool {
 	switch t := t.(type) {
 	case *check.List, *check.Map:
 		return true
 	case *check.Result:
-		return containers(t.Ok, seen) || containers(t.Err, seen)
+		return g.containers(t.Ok, seen) || g.containers(t.Err, seen)
 	case *check.Record:
-		seen[t] = true
-		for _, f := range t.Fields {
-			if containers(f.Type, seen) {
+		k := g.key(t)
+		if seen[k] {
+			return false
+		}
+		seen[k] = true
+		for _, f := range t.Fields() {
+			if g.containers(f.Type, seen) {
 				return true
 			}
 		}
 	case *check.Enum:
-		seen[t] = true
-		for _, v := range t.Variants {
+		k := g.key(t)
+		if seen[k] {
+			return false
+		}
+		seen[k] = true
+		for _, v := range t.Variants() {
 			for _, p := range v.Payload {
-				if containers(p, seen) {
+				if g.containers(p, seen) {
 					return true
 				}
 			}
@@ -243,7 +261,7 @@ func (g *gen) eqFn(t check.Type) string {
 				g.eqExpr(t.Ok, "a.V", "b.V"), g.eqExpr(t.Err, "a.E", "b.E"))
 		case *check.Record:
 			var parts []string
-			for _, f := range t.Fields {
+			for _, f := range t.Fields() {
 				parts = append(parts, g.eqExpr(f.Type, "a.F_"+f.Name, "b.F_"+f.Name))
 			}
 			if len(parts) == 0 {
@@ -253,7 +271,7 @@ func (g *gen) eqFn(t check.Type) string {
 		case *check.Enum:
 			tag := g.tag(t)
 			fmt.Fprintf(sb, "\tif a.%s != b.%s {\n\t\treturn false\n\t}\n\tswitch a := a.(type) {\n", tag, tag)
-			for _, v := range t.Variants {
+			for _, v := range t.Variants() {
 				if len(v.Payload) == 0 {
 					continue
 				}
@@ -315,8 +333,8 @@ func (g *gen) reprFn(t check.Type) string {
 			}
 			fmt.Fprintf(sb, "\tif v.Ok {\n\t\treturn %s\n\t}\n\treturn \"err(\" + %s(v.E) + \")\"\n", ok, g.reprFn(t.Err))
 		case *check.Record:
-			parts := []string{strconv.Quote(t.String() + "(")}
-			for i, f := range t.Fields {
+			parts := []string{strconv.Quote(t.Name + "(")}
+			for i, f := range t.Fields() {
 				sep := ", "
 				if i == 0 {
 					sep = ""
@@ -327,7 +345,7 @@ func (g *gen) reprFn(t check.Type) string {
 			fmt.Fprintf(sb, "\treturn %s\n", strings.Join(parts, " + "))
 		case *check.Enum:
 			sb.WriteString("\tswitch a := v.(type) {\n")
-			for _, vr := range t.Variants {
+			for _, vr := range t.Variants() {
 				fmt.Fprintf(sb, "\tcase %s:\n", g.variant(t, vr.Name))
 				label := t.ReprName() + "." + vr.Name
 				if len(vr.Payload) == 0 {
@@ -371,7 +389,7 @@ func (g *gen) showExpr(t check.Type, x string) string {
 // shFn returns a func(T) that marks the lists and maps inside a value as
 // shared, or "nil" when values of t hold none.
 func (g *gen) shFn(t check.Type) string {
-	if !hasContainers(t) {
+	if !g.hasContainers(t) {
 		return "nil"
 	}
 	gt := g.gotype(t)
@@ -385,26 +403,26 @@ func (g *gen) shFn(t check.Type) string {
 			sb.WriteString("\trt.ShareMap(v)\n")
 		case *check.Result:
 			sb.WriteString("\tif v.Ok {\n")
-			if hasContainers(t.Ok) {
+			if g.hasContainers(t.Ok) {
 				fmt.Fprintf(sb, "\t\t%s(v.V)\n", g.shFn(t.Ok))
 			}
 			sb.WriteString("\t} else {\n")
-			if hasContainers(t.Err) {
+			if g.hasContainers(t.Err) {
 				fmt.Fprintf(sb, "\t\t%s(v.E)\n", g.shFn(t.Err))
 			}
 			sb.WriteString("\t}\n")
 		case *check.Record:
-			for _, f := range t.Fields {
-				if hasContainers(f.Type) {
+			for _, f := range t.Fields() {
+				if g.hasContainers(f.Type) {
 					fmt.Fprintf(sb, "\t%s(v.F_%s)\n", g.shFn(f.Type), f.Name)
 				}
 			}
 		case *check.Enum:
 			sb.WriteString("\tswitch a := v.(type) {\n")
-			for _, vr := range t.Variants {
+			for _, vr := range t.Variants() {
 				var lines []string
 				for k, p := range vr.Payload {
-					if hasContainers(p) {
+					if g.hasContainers(p) {
 						lines = append(lines, fmt.Sprintf("\t\t%s(a.F%d)\n", g.shFn(p), k))
 					}
 				}
@@ -420,7 +438,7 @@ func (g *gen) shFn(t check.Type) string {
 
 // share marks the containers in x as shared and returns x.
 func (g *gen) share(t check.Type, x string) string {
-	if !hasContainers(t) {
+	if !g.hasContainers(t) {
 		return x
 	}
 	switch t.(type) {

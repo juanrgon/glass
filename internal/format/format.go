@@ -287,7 +287,7 @@ func (p *printer) decl(d syntax.Decl) {
 		p.w("unit " + d.Name)
 		p.newline(end.Line)
 	case *syntax.TypeDecl:
-		p.w("type " + d.Name + " {")
+		p.w("type " + d.Name + typeParams(d.TypeParams) + " {")
 		p.newline(start.Line)
 		p.indent++
 		for _, f := range d.Fields {
@@ -302,7 +302,7 @@ func (p *printer) decl(d syntax.Decl) {
 		p.w("}")
 		p.newline(end.Line)
 	case *syntax.EnumDecl:
-		p.w("enum " + d.Name + " {")
+		p.w("enum " + d.Name + typeParams(d.TypeParams) + " {")
 		p.newline(start.Line)
 		p.indent++
 		for _, v := range d.Variants {
@@ -336,6 +336,17 @@ func (p *printer) decl(d syntax.Decl) {
 	}
 }
 
+func typeParams(tps []syntax.TypeParam) string {
+	if len(tps) == 0 {
+		return ""
+	}
+	var names []string
+	for _, tp := range tps {
+		names = append(names, tp.Name)
+	}
+	return "[" + strings.Join(names, ", ") + "]"
+}
+
 func (p *printer) params(ps []syntax.Param) {
 	p.w("(")
 	for i, prm := range ps {
@@ -352,7 +363,7 @@ func (p *printer) params(ps []syntax.Param) {
 }
 
 func (p *printer) fnHeader(d *syntax.FnDecl) {
-	p.w("fn " + d.Name)
+	p.w("fn " + d.Name + typeParams(d.TypeParams))
 	p.params(d.Params)
 	if d.Ret != nil {
 		p.w(" -> ")
