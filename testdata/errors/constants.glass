@@ -1,0 +1,29 @@
+const limit = 10
+const limit = 11 // ERROR "constant limit is declared twice"
+const len = 3 // ERROR "len is already the name of a function"
+const helper = 1 // ERROR "helper is already the name of a function"
+const called = helper() // ERROR "a constant holds plain data, so it cannot call functions"
+const picked = if true { 1 } else { 2 } // ERROR "a constant holds plain data, so it cannot use if"
+const as_value = helper // ERROR "a constant holds plain data, so it cannot hold a function"
+const empty = [] // ERROR "cannot tell the full type of empty from List[?]"
+const typed: Str = 5 // ERROR "typed is declared as Str but the value is Int"
+const a = b + 1
+const b = a + 1 // ERROR "constant a is built from itself"
+
+fn helper() -> Int {
+    1
+}
+
+fn changes() -> Int {
+    limit = 4 // ERROR "limit is a constant, so it cannot change"
+    let limit = 2 // ERROR "limit is already the name of a constant"
+    var xs = [1]
+    push(mut xs, limit)
+    0
+}
+
+fn grows() {
+    push(mut sizes, 4) // ERROR "sizes is a constant, so it cannot be passed as mut"
+}
+
+const sizes = [1, 2]

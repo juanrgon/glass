@@ -329,6 +329,28 @@ func (f *fnGen) contract(cond syntax.Expr, detail *string, msg, fname string) {
 	f.emit("}")
 }
 
+// constRef returns a Go expression that reads a constant. Each constant
+// is worked out the first time it is read, inside running code, so a
+// failure like a division by zero is reported like any other.
+func (g *gen) constRef(ci *check.ConstInfo) string {
+	if name, ok := g.constNames[ci]; ok {
+		return name + "()"
+	}
+	name := fmt.Sprintf("k%d_%s", len(g.constNames), ci.Decl.Name)
+	g.constNames[ci] = name
+	gt := g.gotype(ci.Type)
+	var w strings.Builder
+	fmt.Fprintf(&w, "var %s_v %s\nvar %s_ok bool\n\n", name, gt, name)
+	fmt.Fprintf(&w, "func %s() %s {\n\tif !%s_ok {\n\t\t%s_v = %s_init()\n\t\t%s_ok = true\n\t}\n\treturn %s_v\n}\n\n",
+		name, gt, name, name, name, name, name)
+	fmt.Fprintf(&w, "func %s_init() %s {\n", name, gt)
+	f := g.newFn(ci.Module, &w, 1, nil)
+	f.emit("return %s", f.val(ci.Decl.Value, ci.Type))
+	w.WriteString("}\n\n")
+	g.funcs.WriteString(w.String())
+	return name + "()"
+}
+
 func (g *gen) exampleDecl(mod *check.Module, ex *syntax.ExampleDecl, name string) {
 	var w strings.Builder
 	fmt.Fprintf(&w, "func %s() {\n", name)
@@ -696,6 +718,9 @@ func (f *fnGen) expr(e syntax.Expr, want check.Type) string {
 	case *syntax.Name:
 		if l := f.lookup(e.Name); l != nil {
 			return l.read()
+		}
+		if ci := f.mod.Const(e.Name); ci != nil {
+			return f.g.constRef(ci)
 		}
 		if fi := f.mod.Fn(e.Name); fi != nil {
 			return f.g.fnNames[fi.Decl]

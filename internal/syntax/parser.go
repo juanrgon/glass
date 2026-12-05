@@ -196,6 +196,18 @@ func (p *parser) decl() Decl {
 		return p.enumDecl()
 	case p.is("fn"):
 		return p.fnDecl()
+	case p.is("const"):
+		start := p.next().Pos
+		name := p.ident()
+		d := &ConstDecl{Name: name.Text}
+		if p.accept(":") {
+			d.Type = p.typeExpr()
+		}
+		p.expect("=")
+		d.Value = p.expr()
+		d.Start, d.End = start, p.prevEnd
+		p.endStmt()
+		return d
 	case p.is("example"):
 		start := p.next().Pos
 		name := p.expectKind(String)
@@ -206,7 +218,7 @@ func (p *parser) decl() Decl {
 		return d
 	}
 	p.fail(t.Pos, "top-level code goes inside fn main() or an example block",
-		"expected fn, type, enum, unit, use or example but found %s", t)
+		"expected fn, type, enum, const, unit, use or example but found %s", t)
 	return nil
 }
 

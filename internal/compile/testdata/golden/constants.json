@@ -1,0 +1,16 @@
+{
+  "examples": [
+    {
+      "name": "constants read like the value they name",
+      "pass": true
+    },
+    {
+      "name": "a copy of a constant can change",
+      "pass": true
+    }
+  ],
+  "main": {
+    "stdout": "hi, up to 3 items\n",
+    "exit_code": 0
+  }
+}

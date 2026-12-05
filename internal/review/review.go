@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -275,6 +276,7 @@ func Compare(oldFiles, newFiles map[string]string) *Report {
 	renames := findRenames(old, cur)
 	compareFns(rep, old, cur, renames)
 	compareTypes(rep, old, cur)
+	compareConsts(rep, old, cur)
 	compareExamples(rep, old, cur, renames)
 	for _, items := range [][]Item{rep.Signatures, rep.Types, rep.Examples, rep.Behavior, rep.Safe} {
 		sortItems(items)
@@ -812,6 +814,118 @@ func compareTypes(rep *Report, old, cur *version) {
 			rep.Types = append(rep.Types, Item{Where: ot[k].path, Text: "removed " + label(k)})
 		}
 	}
+}
+
+// compareConsts reports constants whose value changed, with the code that
+// reads them, since every reader now behaves differently.
+func compareConsts(rep *Report, old, cur *version) {
+	type constAt struct {
+		path string
+		decl *syntax.ConstDecl
+	}
+	collect := func(v *version) map[string]constAt {
+		out := map[string]constAt{}
+		for p, f := range v.parsed {
+			for _, d := range f.Decls {
+				if cd, ok := d.(*syntax.ConstDecl); ok {
+					out[p+":"+cd.Name] = constAt{p, cd}
+				}
+			}
+		}
+		return out
+	}
+	text := func(d *syntax.ConstDecl) string { return strings.TrimSpace(format.Decl(d)) }
+	oc, nc := collect(old), collect(cur)
+	for _, k := range sortedKeys(nc) {
+		n := nc[k]
+		o, existed := oc[k]
+		w := where(n.path, n.decl)
+		switch {
+		case !existed:
+			rep.Signatures = append(rep.Signatures, Item{Where: w, Text: "new constant " + n.decl.Name, Detail: []string{text(n.decl)}})
+		case text(o.decl) != text(n.decl):
+			detail := []string{"before: " + text(o.decl), "after:  " + text(n.decl)}
+			if rs := constReaders(cur, n.path, n.decl.Name); len(rs) > 0 {
+				detail = append(detail, "read by "+strings.Join(rs, ", "))
+			}
+			rep.Behavior = append(rep.Behavior, Item{Where: w, Text: "const " + n.decl.Name, Detail: detail})
+		}
+	}
+	for _, k := range sortedKeys(oc) {
+		if _, ok := nc[k]; !ok {
+			rep.Signatures = append(rep.Signatures, Item{Where: oc[k].path, Text: "removed constant " + oc[k].decl.Name})
+		}
+	}
+}
+
+// constReaders lists the functions, examples and constants that read the
+// constant name declared in path. Glass forbids reusing a constant's name
+// for a local, so every use of the name in a file that can see it is a
+// read.
+func constReaders(v *version, file, name string) []string {
+	var out []string
+	paths := []string{file}
+	for _, p := range sortedKeys(v.parsed) {
+		if p != file {
+			paths = append(paths, p)
+		}
+	}
+	for _, p := range paths {
+		f := v.parsed[p]
+		if f == nil {
+			continue
+		}
+		visible := p == file
+		for _, d := range f.Decls {
+			if u, ok := d.(*syntax.UseDecl); ok && path.Join(path.Dir(p), u.Module+".glass") == file {
+				for _, n := range u.Names {
+					if n == name {
+						visible = true
+					}
+				}
+			}
+		}
+		if !visible {
+			continue
+		}
+		for _, d := range f.Decls {
+			var exprs []syntax.Expr
+			var label string
+			switch d := d.(type) {
+			case *syntax.FnDecl:
+				label = d.Name
+				exprs = append(exprs, d.Needs...)
+				for _, g := range d.Gives {
+					exprs = append(exprs, g.Cond)
+				}
+				exprs = append(exprs, d.Body)
+			case *syntax.ExampleDecl:
+				label = fmt.Sprintf("example %q", d.Name)
+				exprs = append(exprs, d.Body)
+			case *syntax.ConstDecl:
+				label = "const " + d.Name
+				exprs = append(exprs, d.Value)
+			default:
+				continue
+			}
+			found := false
+			for _, e := range exprs {
+				syntax.Inspect(e, func(x syntax.Expr) bool {
+					if n, ok := x.(*syntax.Name); ok && n.Name == name {
+						found = true
+					}
+					return !found
+				})
+			}
+			if found {
+				if p != file {
+					label += " (" + p + ")"
+				}
+				out = append(out, label)
+			}
+		}
+	}
+	return out
 }
 
 func countVariantArms(v *version, variant string) int {

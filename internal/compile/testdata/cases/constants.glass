@@ -1,0 +1,65 @@
+unit usd
+
+type Plan {
+    name: Str
+    price: Dec[usd]
+}
+
+enum Level {
+    Low
+    High(Int)
+}
+
+const max_items = 3
+const tax_rate = 0.08
+const greeting = "hi"
+const banner = "{greeting}, up to {max_items} items"
+const sizes: List[Int] = [1, 2, max_items]
+const basic = Plan(name: "basic", price: 5.00usd)
+const pro = basic with (name: "pro", price: basic.price * 3.0)
+const default_level = Level.High(max_items * 10)
+const limits = ["free": 1, "paid": max_items]
+const origin = (0, 0)
+const no_items: List[Str] = []
+
+fn with_tax(price: Dec[usd]) -> Dec[usd] {
+    price + price * tax_rate
+}
+
+fn can_add(count: Int) -> Bool {
+    count < max_items
+}
+
+fn level_value(l: Level) -> Int {
+    match l {
+        High(n) => n
+        Low => 0
+    }
+}
+
+example "constants read like the value they name" {
+    expect can_add(2)
+    expect not can_add(3)
+    expect with_tax(10.00usd) == 10.80usd
+    expect banner == "hi, up to 3 items"
+    expect sizes == [1, 2, 3]
+    expect pro.price == 15.00usd
+    expect basic.name == "basic"
+    expect level_value(default_level) == 30
+    expect limits["paid"] == 3
+    expect origin == (0, 0)
+    expect len(no_items) == 0
+}
+
+example "a copy of a constant can change" {
+    var mine = sizes
+    push(mut mine, 4)
+    expect mine == [1, 2, 3, 4]
+    expect sizes == [1, 2, 3]
+}
+
+fn main()
+    uses console
+{
+    print(banner)
+}
