@@ -1,0 +1,5 @@
+// glass review: explains what changed between two git revisions.
+
+fn review_git(dir: Str, base: Str, head: Str) -> Str or Str {
+    err("review is not written in Glass yet")
+}

@@ -1,0 +1,287 @@
+// Building: turning a checked program into a Go module, compiling it with
+// the Go toolchain, and running the result.
+
+use checker.{Checker}
+use gen.{generate}
+use paths.{path_dir, path_join}
+use rt_files.{rt_files}
+use json.{parse_result}
+
+const go_mod = "module glassprog\n\ngo 1.22\n"
+
+const no_go = "glass compiles programs with the Go toolchain, but the go command was not found\n    hint: install Go 1.22 or newer from https://go.dev/dl/"
+
+// example_max_steps limits how long one example may run, so an endless
+// loop fails instead of hanging. GLASS_EXAMPLE_MAX_STEPS changes it, for
+// tests of glass itself.
+const example_max_steps = 50_000_000
+
+// ExampleResult is the outcome of one example block.
+type ExampleResult {
+    name: Str
+    pass: Bool
+    errors: List[Str]
+    output: Str
+}
+
+// Examples are the results of running a file's examples, and the problem
+// that stopped them, if there was one.
+type Examples {
+    results: List[ExampleResult]
+    problem: Str
+}
+
+fn io_text(e: IoError) -> Str {
+    match e {
+        NotFound(m) => m
+        Denied(m) => m
+        Failed(m) => m
+    }
+}
+
+fn go_text(e: ProcError) -> Str {
+    match e {
+        NotFound(m) => no_go
+        Denied(m) => m
+        Failed(m) => m
+    }
+}
+
+fn proc_text(e: ProcError) -> Str {
+    match e {
+        NotFound(m) => m
+        Denied(m) => m
+        Failed(m) => m
+    }
+}
+
+fn max_steps() -> Int
+    uses env
+{
+    match env("GLASS_EXAMPLE_MAX_STEPS") {
+        Some(s) => match parse_int(s) {
+            ok(n) => n
+            err(_) => example_max_steps
+        }
+        None => example_max_steps
+    }
+}
+
+// go_source gives the files of the Go module for a checked program, by
+// name, sorted.
+fn go_source(c: Checker, tests: Bool) -> List[(Str, Str)] or Str
+    uses env
+{
+    let steps = if tests { max_steps() } else { example_max_steps }
+    let out = try generate(c, tests, steps)
+    var files = [("go.mod", go_mod), ("main.go", out.src)]
+    for f in rt_files() {
+        let (name, body) = f
+        if name == "http.go" and not out.need_http {
+            continue
+        }
+        if name == "examples.go" and not tests {
+            continue
+        }
+        push(mut files, ("rt/" + name, join(body, "\n")))
+    }
+    // The names are already sorted: go.mod, main.go, then rt/ in the
+    // order rt_files gives them.
+    ok(files)
+}
+
+// go_env is the environment the Go toolchain runs with, so that the
+// user's own Go settings cannot change how programs build.
+fn go_env() -> Map[Str, Str] {
+    [
+        "GOWORK": "off",
+        "GOFLAGS": "",
+        "GO111MODULE": "on",
+        "GOTOOLCHAIN": "local",
+        "CGO_ENABLED": "0",
+    ]
+}
+
+// Toolchain describes the Go toolchain: the system it builds for, its
+// version and where it is installed.
+type Toolchain {
+    host: Str
+    goos: Str
+    arch: Str
+    version: Str
+    root: Str
+}
+
+fn toolchain() -> Toolchain or Str
+    uses proc(go)
+{
+    let res = exec("go", ["env", "GOHOSTOS", "GOOS", "GOARCH", "GOVERSION", "GOROOT"], go_env())
+    let out = match res {
+        ok(o) => o
+        err(e) => {
+            return err(go_text(e))
+        }
+    }
+    let ls = lines(out.stdout)
+    if out.code != 0 or len(ls) < 5 {
+        return err("go env failed:\n" + out.stderr)
+    }
+    ok(Toolchain(host: ls[0], goos: ls[1], arch: ls[2], version: ls[3], root: ls[4]))
+}
+
+// cache_dir is where built programs are kept: GLASS_CACHE, or a glass
+// folder in the user's cache folder.
+fn cache_dir(host: Str) -> Str
+    uses env
+{
+    let set = get_or(env("GLASS_CACHE"), "")
+    if set != "" {
+        return set
+    }
+    let home = get_or(env("HOME"), "")
+    var base = ""
+    if host == "windows" {
+        base = get_or(env("LocalAppData"), "")
+    } else if host == "darwin" or host == "ios" {
+        if home != "" {
+            base = home + "/Library/Caches"
+        }
+    } else {
+        base = get_or(env("XDG_CACHE_HOME"), "")
+        if base == "" and home != "" {
+            base = home + "/.cache"
+        }
+    }
+    if base == "" {
+        base = get_or(env("TMPDIR"), "/tmp")
+    }
+    path_join(base, "glass")
+}
+
+// build compiles a checked program to a native binary and returns its
+// path. Binaries are kept by the hash of their Go source, so building an
+// unchanged program again is instant.
+fn build(c: Checker, tests: Bool) -> Str or Str
+    uses env, proc(go), fs.read, fs.write
+{
+    let files = try go_source(c, tests)
+    let tc = try toolchain()
+    var key = "{tc.goos} {tc.arch} {tc.version} {tc.root}\n"
+    for f in files {
+        let (name, text) = f
+        key = key + "{name} {len(text)}\n" + text
+    }
+    let digest = slice(sha256(key), 0, 24)
+    let exe = if tc.goos == "windows" { "prog.exe" } else { "prog" }
+    let cache = cache_dir(tc.host)
+    let out_dir = path_join(cache, "bin/" + digest)
+    let out = path_join(out_dir, exe)
+    match list_dir(out_dir) {
+        ok(names) => {
+            if contains(names, exe) {
+                return ok(out)
+            }
+        }
+        err(_) => ()
+    }
+    let work = match make_temp_dir(cache) {
+        ok(d) => d
+        err(e) => {
+            return err(io_text(e))
+        }
+    }
+    for f in files {
+        let (name, text) = f
+        let p = path_join(work, name)
+        match make_dir(path_dir(p)) {
+            ok(_) => ()
+            err(e) => {
+                let _ = remove_path(work)
+                return err(io_text(e))
+            }
+        }
+        match write_file(p, text) {
+            ok(_) => ()
+            err(e) => {
+                let _ = remove_path(work)
+                return err(io_text(e))
+            }
+        }
+    }
+    let res = exec("go", ["build", "-C", work, "-trimpath", "-o", exe, "."], go_env())
+    let done = match res {
+        ok(o) => o
+        err(e) => {
+            let _ = remove_path(work)
+            return err(go_text(e))
+        }
+    }
+    if done.code != 0 {
+        let keep = path_join(cache, "failed")
+        let _ = remove_path(keep)
+        let _ = rename_path(work, keep)
+        let msg = "internal compiler error: the generated Go code did not build (kept in {keep})\n" + done.stdout + done.stderr
+        return err(msg)
+    }
+    let moved = match make_dir(out_dir) {
+        ok(_) => rename_path(path_join(work, exe), out)
+        err(e) => err(e)
+    }
+    let _ = remove_path(work)
+    match moved {
+        ok(_) => ok(out)
+        err(e) => err(io_text(e))
+    }
+}
+
+// run_examples compiles the examples in a program's entry file and runs
+// them, each in a fresh sandbox.
+fn run_examples(c: Checker, path: Str) -> Examples
+    uses env, proc, fs.read, fs.write
+{
+    let bin = match build(c, true) {
+        ok(b) => b
+        err(msg) => {
+            return Examples(results: [], problem: msg)
+        }
+    }
+    let res = exec(bin, [], [:])
+    let out = match res {
+        ok(o) => o
+        err(e) => {
+            return Examples(results: [], problem: proc_text(e))
+        }
+    }
+    var results: List[ExampleResult] = []
+    for line in lines(out.stdout) {
+        match parse_result(line) {
+            ok(r) => push(
+                mut results,
+                ExampleResult(name: r.name, pass: r.pass, errors: r.errors, output: r.output),
+            )
+
+            err(msg) => {
+                return Examples(results: [], problem: "reading example results: " + msg)
+            }
+        }
+    }
+    if out.code != 0 {
+        return Examples(
+            results: results,
+            problem: "examples in {path} crashed: exit status {out.code}\n" + out.stderr,
+        )
+    }
+    Examples(results: results, problem: "")
+}
+
+// run compiles a program and runs it with this program's input and output.
+// It gives the program's exit code.
+fn run(c: Checker, args: List[Str]) -> Int or Str
+    uses env, proc, fs.read, fs.write
+{
+    let bin = try build(c, false)
+    match exec_live(bin, args) {
+        ok(code) => ok(code)
+        err(e) => err(proc_text(e))
+    }
+}
