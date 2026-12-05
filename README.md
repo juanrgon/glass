@@ -209,9 +209,11 @@ glass review [base] [head]      explain what changed between two git revisions
 glass builtins                  list the built-in functions
 ```
 
-Try it:
+Try it from a clone of this repository:
 
 ```bash
+git clone https://github.com/juanrgon/glass.git
+cd glass
 glass run examples/checkout.glass
 glass test examples
 echo "the cat and the hat" | glass run examples/wordcount.glass
