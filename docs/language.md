@@ -167,6 +167,26 @@ can read names around them but can't change them, and can't use effects.
 
 Run `glass builtins` to see the built-in functions.
 
+## Dot calls
+
+`x.f(a)` is another way to write `f(x, a)`. It reads well when calls
+chain:
+
+```glass
+    expect "  dune ".trim().upper() == "DUNE"
+```
+
+```glass
+    expect books.longest() == longest(books)
+```
+
+A function that changes its first argument can't be called with a dot.
+You write `push(mut xs, 1)`, never `xs.push(1)`, so every change still
+shows `mut` at the call.
+
+When a record has a field that holds a function, `r.f(x)` calls that
+field.
+
 ## Generics
 
 A function, record or enum can take type parameters in square brackets.

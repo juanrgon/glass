@@ -167,6 +167,12 @@ example "lambdas" {
     expect describe(Shape.Circle(1)) == "a shape"
 }
 
+example "dot calls" {
+    let books = [Book(title: "Dune", pages: 412, price: 9.99usd)]
+    expect books.longest() == longest(books)
+    expect "  dune ".trim().upper() == "DUNE"
+}
+
 example "generics" {
     expect last([1, 2, 3]) == 3
     expect last(["a", "b"]) == "b"

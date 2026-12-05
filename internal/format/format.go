@@ -644,7 +644,13 @@ func (p *printer) expr(e syntax.Expr, min int) {
 		p.expr(e.X, 0)
 		p.w(")")
 	case *syntax.Call:
-		p.expr(e.Fn, precPostfix)
+		if fe, ok := e.Fn.(*syntax.FieldExpr); ok {
+			// x.f(a) may call the function f, which review may rename.
+			p.expr(fe.X, precPostfix)
+			p.w("." + p.nm(fe.Name))
+		} else {
+			p.expr(e.Fn, precPostfix)
+		}
 		p.args(e.P.Line, e.Args)
 	case *syntax.FieldExpr:
 		p.expr(e.X, precPostfix)

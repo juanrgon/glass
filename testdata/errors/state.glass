@@ -93,5 +93,10 @@ fn unwrapped(s: Str) -> Int or MyError {
 }
 
 fn methods(xs: List[Int]) -> Int {
-    xs.len() // ERROR "Glass has no methods; write len(x) instead of x.len()"
+    var ys = xs
+    ys.push(1) // ERROR "push changes its first argument, so it cannot be called with a dot"
+    ys.nowhere() // ERROR "there is no function nowhere to call on List[Int]"
+    ys.missing() // ERROR "missing takes no arguments, so it cannot be called with a dot"
+    let n = ys.len // ERROR "len is a function; call it, like x.len()"
+    xs.len()
 }
