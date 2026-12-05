@@ -64,10 +64,14 @@ type Program struct {
 	Prelude *Module
 
 	types map[syntax.Expr]Type
+	lets  map[*syntax.LetStmt]Type
 }
 
 // TypeOf returns the checked type of an expression, or nil.
 func (p *Program) TypeOf(e syntax.Expr) Type { return p.types[e] }
+
+// LetType returns the checked type of a let or var.
+func (p *Program) LetType(s *syntax.LetStmt) Type { return p.lets[s] }
 
 // Sorted returns the modules in a stable order, entry first.
 func (p *Program) Sorted() []*Module {
