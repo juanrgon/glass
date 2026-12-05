@@ -186,6 +186,7 @@ func Exec(cmd string, args List[string], env Map[string, string], pos int32) (co
 	if c == nil {
 		return 0, "", "", kind, msg
 	}
+	flushOut()
 	c.Env = os.Environ()
 	if env.p != nil {
 		for i, k := range env.p.keys {

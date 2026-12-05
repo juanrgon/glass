@@ -1372,6 +1372,7 @@ fn rt_files() -> List[(Str, List[Str])] {
                 "\tif c == nil \{",
                 "\t\treturn 0, \"\", \"\", kind, msg",
                 "\t\}",
+                "\tflushOut()",
                 "\tc.Env = os.Environ()",
                 "\tif env.p != nil \{",
                 "\t\tfor i, k := range env.p.keys \{",
