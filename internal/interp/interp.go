@@ -115,6 +115,9 @@ func (m *machine) fail(pos syntax.Pos, detail []string, format string, args ...a
 		for i := len(m.stack) - 1; i > 0; i-- {
 			f := m.stack[i]
 			caller := m.stack[i-1]
+			if caller.name == "<start>" {
+				continue
+			}
 			e.Stack = append(e.Stack, fmt.Sprintf("%s, called from %s at %s:%s", f.name, caller.name, caller.mod.Path, f.call))
 		}
 	}
@@ -187,10 +190,14 @@ func RunExamples(prog *check.Program) []ExampleResult {
 	return out
 }
 
+// ExampleMaxSteps limits how long one example may run, so an endless
+// loop fails the example instead of hanging.
+var ExampleMaxSteps int64 = 50_000_000
+
 // RunExample runs one example in a fresh sandbox.
 func RunExample(prog *check.Program, mod *check.Module, ex *syntax.ExampleDecl) ExampleResult {
 	var buf bytes.Buffer
-	rt := &Runtime{Out: &buf, Sandbox: true, MaxSteps: 50_000_000}
+	rt := &Runtime{Out: &buf, Sandbox: true, MaxSteps: ExampleMaxSteps}
 	m := newMachine(prog, rt)
 	m.stack = []*frame{{name: "example " + fmt.Sprintf("%q", ex.Name), mod: mod}}
 	res := ExampleResult{Module: mod.Name, Name: ex.Name, Pos: ex.Start}

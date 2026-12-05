@@ -241,7 +241,11 @@ func (m *machine) builtin(name string, e *syntax.Call, en *env) Value {
 		if a.N%b.N != 0 && (a.N < 0) != (b.N < 0) {
 			q--
 		}
-		return Int{N: q, Unit: a.Unit}
+		unit := a.Unit
+		if b.Unit == a.Unit {
+			unit = ""
+		}
+		return Int{N: q, Unit: unit}
 	case "abs":
 		switch v := args[0].(type) {
 		case Int:

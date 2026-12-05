@@ -49,6 +49,7 @@ type fnCtx struct {
 	example  bool
 	contract bool
 	scopes   []map[string]*varInfo
+	missing  map[string]bool // effect kinds reported as missing
 }
 
 type checker struct {
@@ -404,7 +405,12 @@ func (c *checker) checkFn(d *syntax.FnDecl) {
 		if r, ok := ft.Ret.(*Result); ok && assignable(bt, r.Ok) {
 			hint = "wrap the value: ok(...)"
 		}
-		c.errorf(pos, hint, "%s should return %s but its body gives %s", d.Name, typeStr(ft.Ret), typeStr(bt))
+		if _, isResult := bt.(*Result); isResult && isBasic(ft.Ret, "()") {
+			c.errorf(pos, "handle it with try, or match on ok(...) and err(...)",
+				"this result can be an error, and it is ignored")
+		} else {
+			c.errorf(pos, hint, "%s should return %s but its body gives %s", d.Name, typeStr(ft.Ret), typeStr(bt))
+		}
 	}
 
 	if len(d.Gives) > 0 {
@@ -424,6 +430,9 @@ func (c *checker) checkFn(d *syntax.FnDecl) {
 	c.pop()
 
 	for i, e := range d.Uses {
+		if _, known := KnownEffects[e.Name]; !known || ctx.missing[e.Name] {
+			continue // already reported
+		}
 		if !ctx.used[i] {
 			c.errorf(e.Pos, "remove it, so the signature only lists what the function really does",
 				"%s lists uses %s, but nothing in it needs %s", d.Name, e, e)
@@ -479,6 +488,10 @@ func (c *checker) useEffect(req syntax.Effect, pos syntax.Pos, via string) {
 	if show.Arg == "*" {
 		show.Arg = ""
 	}
+	if f.missing == nil {
+		f.missing = map[string]bool{}
+	}
+	f.missing[req.Name] = true
 	c.errorf(pos, fmt.Sprintf("add it to the signature: uses %s", show),
 		"%s calls %s, which uses %s, but %s does not list it", f.name, via, show, f.name)
 }
@@ -877,8 +890,10 @@ func conversionHint(got, want Type) string {
 		return "convert it with round(...) or floor(...)"
 	case g.Name == w.Name && g.Unit == "" && w.Unit != "":
 		return fmt.Sprintf("give it a unit by multiplying: x * 1%s", w.Unit)
-	case g.Name == w.Name && g.Unit != "" && w.Unit == "":
-		return fmt.Sprintf("drop the unit by dividing: x / 1%s", g.Unit)
+	case g.Name == "Int" && g.Unit != "" && w.Unit == "":
+		return fmt.Sprintf("drop the unit with div(x, 1%s)", g.Unit)
+	case g.Name == "Dec" && g.Unit != "" && w.Unit == "":
+		return fmt.Sprintf("drop the unit by dividing: x / 1.0%s", g.Unit)
 	case g.Name == w.Name && g.Unit != w.Unit:
 		return "units never convert on their own"
 	case w.Name == "Str":
@@ -1042,7 +1057,11 @@ func (c *checker) binary(e *syntax.Binary) Type {
 			return bad("")
 		}
 		if xb.Unit != "" && yb.Unit != "" {
-			return bad("multiplying two unit values is not supported; drop one unit with x / 1" + yb.Unit)
+			drop := "div(y, 1" + yb.Unit + ")"
+			if yb.Name == "Dec" {
+				drop = "y / 1.0" + yb.Unit
+			}
+			return bad("multiplying two unit values is not supported; drop one unit first with " + drop)
 		}
 		if xb.Unit != "" {
 			return xb
@@ -1318,14 +1337,18 @@ func exprName(e syntax.Expr) string {
 
 func (c *checker) construct(e *syntax.Call, r *Record) Type {
 	seen := map[string]bool{}
+	positional := false
 	for _, a := range e.Args {
 		if a.Name == "" {
-			var names []string
-			for _, f := range r.Fields {
-				names = append(names, f.Name+": ...")
+			if !positional {
+				var names []string
+				for _, f := range r.Fields {
+					names = append(names, f.Name+": ...")
+				}
+				c.errorf(a.Value.At(), fmt.Sprintf("write %s(%s)", r.Name, strings.Join(names, ", ")),
+					"building a %s needs field names, so readers can see which value goes where", r.Name)
 			}
-			c.errorf(a.Value.At(), fmt.Sprintf("write %s(%s)", r.Name, strings.Join(names, ", ")),
-				"building a %s needs field names, so readers can see which value goes where", r.Name)
+			positional = true
 			c.expr(a.Value, nil)
 			continue
 		}
@@ -1345,7 +1368,7 @@ func (c *checker) construct(e *syntax.Call, r *Record) Type {
 		c.argType(a.Value, f.Type, "field "+a.Name)
 	}
 	for _, f := range r.Fields {
-		if !seen[f.Name] {
+		if !seen[f.Name] && !positional {
 			c.errorf(e.P, "", "missing field %s for %s", f.Name, r.Name)
 		}
 	}

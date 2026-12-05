@@ -153,7 +153,7 @@ func init() {
 		}},
 		"round": decToInt("round", "round a Dec to the nearest Int (halves round away from zero)"),
 		"floor": decToInt("floor", "round a Dec down to an Int"),
-		"div": {params: []string{"a", "b"}, doc: "divide two Ints, rounding down", check: func(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {
+		"div": {params: []string{"a", "b"}, doc: "divide two Ints, rounding down; div(5usd, 1usd) drops the unit", check: func(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {
 			t := c.expr(a[0], nil)
 			b, ok := t.(*Basic)
 			if !ok || b.Name != "Int" {
@@ -163,7 +163,13 @@ func init() {
 				c.expr(a[1], nil)
 				return tInvalid
 			}
-			c.argType(a[1], tInt, "the divisor for div")
+			bt := c.expr(a[1], nil)
+			if d, ok := bt.(*Basic); ok && d.Name == "Int" && b.Unit != "" && d.Unit == b.Unit {
+				return tInt // div(5usd, 1usd) drops the unit
+			}
+			if !assignable(bt, tInt) {
+				c.errorf(a[1].At(), "", "div needs a plain Int or a %s divisor, not %s", typeStr(b), typeStr(bt))
+			}
 			return b
 		}},
 		"abs": {params: []string{"x"}, doc: "absolute value", check: func(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {

@@ -1,0 +1,3 @@
+fn chained(a: Int, b: Int, c: Int) -> Bool {
+    a < b < c // ERROR "comparisons cannot be chained"
+}

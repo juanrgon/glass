@@ -1,0 +1,32 @@
+unit usd
+unit eur
+
+fn truthy(n: Int, xs: List[Int], s: Str) -> Int {
+    if n { // ERROR "Glass has no truthiness"
+        return 1
+    }
+    if len(xs) > 0 and s { // ERROR "and needs Bool, not Str"
+        return 2
+    }
+    while xs { // ERROR "while needs Bool, not List[Int]"
+    }
+    0
+}
+
+fn conversions(a: Int, d: Dec, price: Int[usd]) -> Int {
+    let s = a + "1" // ERROR "cannot use + on Int and Str"
+    let mixed = a + d // ERROR "Int and Dec never mix on their own"
+    let money = price + 3eur // ERROR "usd and eur are different units"
+    let bare = price + 3 // ERROR "one side has unit usd and the other has none"
+    let half = a / 2 // ERROR "Int division hides rounding"
+    let squared = price * price // ERROR "multiplying two unit values is not supported"
+    let wrong: Str = a // ERROR "wrong is declared as Str but the value is Int"
+    let unknown = 5gbp // ERROR "unknown unit gbp"
+    0
+}
+
+fn nothing() -> Int {
+    let x = null // ERROR "Glass has no null"
+    let y = self // ERROR "Glass has no methods"
+    0
+}

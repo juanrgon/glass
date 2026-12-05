@@ -1,0 +1,97 @@
+enum Status {
+    Open
+    Paid
+    Refunded
+}
+
+type Order {
+    id: Str
+    status: Status
+}
+
+fn label(s: Status) -> Str {
+    match s { // ERROR "this match does not handle: Refunded"
+        Open => "open"
+        Paid => "paid"
+    }
+}
+
+fn lazy(s: Status) -> Str {
+    match s {
+        Open => "open"
+        _ => "other" // ERROR "a catch-all arm on Status needs a reason"
+    }
+}
+
+fn explained(s: Status) -> Str {
+    match s {
+        Open => "open"
+        _ because "only open orders get a label" => ""
+    }
+}
+
+fn results(r: Int or Str) -> Int {
+    match r { // ERROR "this match does not handle: err(_)"
+        ok(n) => n
+    }
+}
+
+fn change(xs: List[Int]) -> Int {
+    let n = 1
+    n = 2 // ERROR "n cannot be changed because it was declared with let"
+    sort(xs) // ERROR "sort can change its argument xs, so the call must say mut"
+    var ys = [3, 1]
+    sort(mut ys)
+    let zs = [1]
+    sort(mut zs) // ERROR "zs was declared with let, so it cannot be passed as mut"
+    0
+}
+
+fn closure() -> List[Int] {
+    var count = 0
+    map([1, 2], fn(x: Int) -> Int {
+        count = count + x // ERROR "cannot change count from inside an anonymous function"
+        x
+    })
+}
+
+fn shadow(n: Int) -> Int {
+    let n = 2 // ERROR "n is already defined on line 58; Glass does not allow shadowing"
+    n
+}
+
+fn build() -> Order {
+    Order("a", Status.Open) // ERROR "building a Order needs field names"
+}
+
+fn missing() -> Order {
+    Order(id: "a") // ERROR "missing field status for Order"
+}
+
+fn ignored()
+    uses fs.write(out.txt)
+{
+    write_file("out.txt", "hi") // ERROR "this result can be an error, and it is ignored"
+}
+
+fn early(s: Str) -> Int {
+    let n = try parse_int(s) // ERROR "try can return an error early, but early cannot return errors"
+    n
+}
+
+enum MyError {
+    Bad
+}
+
+fn convert(s: Str) -> Int or MyError {
+    let n = try parse_int(s) // ERROR "this can fail with ParseError, but convert returns MyError errors"
+    ok(n)
+}
+
+fn unwrapped(s: Str) -> Int or MyError {
+    5 // ERROR "wrap the value: ok(...)"
+}
+
+fn methods(xs: List[Int]) -> Int {
+    xs.len() // ERROR "Glass has no methods; write len(x) instead of x.len()"
+}

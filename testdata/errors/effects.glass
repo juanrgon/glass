@@ -1,0 +1,50 @@
+fn ping() -> Str or NetError {
+    http_get("https://api.example.com/ping") // ERROR "ping calls http_get, which uses net(api.example.com), but ping does not list it"
+}
+
+fn too_much() -> Int
+    uses console // ERROR "too_much lists uses console, but nothing in it needs console"
+{
+    1
+}
+
+fn wrong_host() -> Str or NetError
+    uses net(api.example.com)
+{
+    http_get("https://other.example.com/") // ERROR "uses net(other.example.com), but wrong_host does not list it"
+}
+
+fn shout(s: Str)
+    uses console
+{
+    print(s)
+}
+
+fn caller()
+    uses console
+{
+    shout("hi")
+}
+
+fn sneaky() {
+    shout("hi") // ERROR "sneaky calls shout, which uses console, but sneaky does not list it"
+}
+
+fn hidden(xs: List[Str]) -> List[()] {
+    map(xs, shout) // ERROR "shout uses effects, so it cannot be passed around as a value"
+}
+
+fn in_lambda(xs: List[Str]) -> List[()] {
+    map(xs, fn(x: Str) -> () { print(x) }) // ERROR "anonymous functions cannot use effects"
+}
+
+fn checked(n: Int) -> Int
+    needs now() > 0 // ERROR "needs and gives conditions cannot use effects"
+{
+    n
+}
+
+fn unknown()
+    uses gpu // ERROR "unknown effect gpu"
+{
+}

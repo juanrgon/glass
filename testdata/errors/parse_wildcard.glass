@@ -1,0 +1,1 @@
+use utils.* // ERROR "wildcard imports are not allowed"

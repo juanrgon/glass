@@ -1,0 +1,121 @@
+// A small checkout flow.
+// Run it:  glass run examples/checkout.glass
+// Test it: glass test examples/checkout.glass
+
+unit usd
+
+type Item {
+    name: Str
+    price: Dec[usd]
+    quantity: Int
+}
+
+enum Status {
+    Open
+    Paid
+    Refunded
+}
+
+type Order {
+    id: Str
+    items: List[Item]
+    status: Status
+}
+
+enum ChargeError {
+    EmptyOrder
+    AlreadyPaid
+    Declined
+}
+
+fn subtotal(order: Order) -> Dec[usd] {
+    sum(map(order.items, fn(line: Item) -> Dec[usd] { line.price * dec(line.quantity) }))
+}
+
+fn tax(amount: Dec[usd]) -> Dec[usd]
+    needs amount >= 0.00usd
+{
+    amount * 0.09
+}
+
+fn notify(order: Order) -> Str or NetError
+    uses net(api.trackly.io)
+{
+    try http_get("https://api.trackly.io/v1/ping")
+    ok("sent")
+}
+
+// charge records the payment and returns the paid order.
+fn charge(order: Order) -> Order or ChargeError
+    uses db.write(orders)
+    needs order.id != ""
+    gives ok(paid) => paid.status == Status.Paid
+{
+    if len(order.items) == 0 {
+        return err(ChargeError.EmptyOrder)
+    }
+    if order.status == Status.Paid {
+        return err(ChargeError.AlreadyPaid)
+    }
+    let total = subtotal(order) + tax(subtotal(order))
+    db_put("orders", order.id, "paid {total}")
+    ok(order with (status: Status.Paid))
+}
+
+fn status_label(status: Status) -> Str {
+    match status   {
+        Open => "waiting for payment"
+        Paid => "paid"
+        Refunded => "refunded"
+    }
+}
+
+fn sample() -> Order {
+    Order(
+        id: "A-100",
+        items: [
+            Item(name: "Coffee", price: 4.50usd, quantity: 2),
+            Item(name: "Bagel", price: 3.25usd, quantity: 1),
+        ],
+        status: Status.Open,
+    )
+}
+
+fn main()
+    uses console, db.write(orders), net(api.trackly.io)
+{
+    let order = sample()
+    print("subtotal: {subtotal(order)}")
+    print("tax: {tax(subtotal(order))}")
+    match notify(order) {
+        ok(msg) => print(msg)
+        err(e) => print("notify failed: {e}")
+    }
+    match charge(order) {
+        ok(paid) => print("order {paid.id} is {status_label(paid.status)}")
+        err(e) => print("could not charge: {e}")
+    }
+}
+
+example "subtotal adds every item" {
+    expect subtotal(sample()) == 12.25usd
+}
+
+example "tax is exact, with no float rounding" {
+    expect tax(100.00usd) == 8.25usd
+    expect 0.1 + 0.2 == 0.3
+}
+
+example "an empty order cannot be charged" {
+    let empty = sample() with (items: [])
+    expect charge(empty) == err(ChargeError.EmptyOrder)
+}
+
+example "charging marks the order paid" {
+    match charge(sample()) {
+        ok(paid) => {
+            expect status_label(paid.status) == "paid"
+        }
+        err(e) => panic("expected the charge to work, got {e}")
+    }
+}

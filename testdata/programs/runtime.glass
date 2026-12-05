@@ -1,0 +1,155 @@
+// Runtime behavior. Every example here must pass.
+
+unit usd
+
+type Point {
+    x: Int
+    y: Int
+}
+
+enum Shape {
+    Circle(Int)
+    Rect(Int, Int)
+    Empty
+}
+
+fn area(s: Shape) -> Int {
+    match s {
+        Circle(r) => 3 * r * r
+        Rect(w, h) => w * h
+        Empty => 0
+    }
+}
+
+fn add_one(mut xs: List[Int]) {
+    push(mut xs, 1)
+}
+
+fn move_right(mut p: Point, by: Int) {
+    p.x = p.x + by
+}
+
+fn fetch(url: Str) -> Str or NetError
+    uses net
+{
+    http_get(url)
+}
+
+fn load() -> Str or IoError
+    uses fs.read
+{
+    read_file("data.txt")
+}
+
+fn stamp() -> Int
+    uses clock
+{
+    now()
+}
+
+fn roll() -> Int
+    uses random
+{
+    random(1, 7)
+}
+
+example "decimals are exact" {
+    expect 0.1 + 0.2 == 0.3
+    expect str(1.0 / 3.0) == "0.33333333333333333333..."
+    expect 19.99usd * 3.0 == 59.97usd
+    expect round(2.5) == 3
+    expect round(-2.5) == -3
+    expect floor(-2.5) == -3
+}
+
+example "integer division is explicit" {
+    expect div(7, 2) == 3
+    expect div(-7, 2) == -4
+    expect -7 % 2 == 1
+}
+
+example "units stay attached" {
+    let price = 5usd
+    expect price * 3 == 15usd
+    expect div(price, 1usd) == 5
+    expect 5.0usd / 2.0usd == 2.5
+    expect str(price) == "5usd"
+    let empty: List[Int[usd]] = []
+    expect sum(empty) == 0usd
+}
+
+example "enums and match" {
+    expect area(Shape.Circle(2)) == 12
+    expect area(Shape.Rect(2, 3)) == 6
+    expect area(Shape.Empty) == 0
+    expect str(Shape.Rect(1, 2)) == "Shape.Rect(1, 2)"
+}
+
+example "mut parameters change the caller's variable" {
+    var xs = [5]
+    add_one(mut xs)
+    add_one(mut xs)
+    expect xs == [5, 1, 1]
+    var p = Point(x: 1, y: 2)
+    move_right(mut p, 10)
+    expect p == Point(x: 11, y: 2)
+}
+
+example "copies never share changes" {
+    var a = [1]
+    push(mut a, 2)
+    var b = a
+    push(mut a, 3)
+    push(mut b, 4)
+    expect a == [1, 2, 3]
+    expect b == [1, 2, 4]
+    let frozen = a
+    a[0] = 100
+    expect frozen == [1, 2, 3]
+    expect a == [100, 2, 3]
+}
+
+example "records are values" {
+    let p = Point(x: 1, y: 2)
+    let q = p with (y: 5)
+    expect p.y == 2
+    expect q.y == 5
+}
+
+example "lists and text" {
+    var xs = [3, 1, 2]
+    sort(mut xs)
+    expect xs == [1, 2, 3]
+    expect reverse(xs) == [3, 2, 1]
+    expect fold(xs, 0, fn(acc: Int, x: Int) -> Int { acc + x }) == 6
+    expect split("a,b,c", ",") == ["a", "b", "c"]
+    expect join(["a", "b"], "-") == "a-b"
+    expect lines("one\ntwo\n") == ["one", "two"]
+    expect chars("hi") == ["h", "i"]
+    expect contains("hello", "ell")
+    expect parse_int("42") == ok(42)
+    expect parse_int("x") == err(ParseError.Invalid("x"))
+    expect parse_dec("1.50") == ok(1.5)
+    expect repeat("ab", 3) == "ababab"
+    expect "a{1 + 1}b" == "a2b"
+}
+
+example "loops" {
+    var total = 0
+    for i in 0..4 {
+        total = total + i
+    }
+    expect total == 6
+    var n = 0
+    while n < 10 {
+        n = n + 3
+    }
+    expect n == 12
+}
+
+example "examples run in a sandbox" {
+    expect fetch("https://example.com") == err(NetError.Offline)
+    expect load() == err(IoError.Denied("files are not available here"))
+    expect stamp() == 0
+    expect roll() >= 1 and roll() < 7
+}

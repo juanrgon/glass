@@ -125,14 +125,16 @@ func (p *printer) measure(f func(q *printer)) string {
 	return q.sb.String()
 }
 
-// commentWithin reports whether an unprinted comment sits on lines a..b.
+// commentWithin reports whether an unprinted comment sits between
+// lines a and b, so a list spanning those lines must stay broken to keep
+// it in place. A comment trailing line b comes after the list.
 func (p *printer) commentWithin(a, b int) bool {
 	for k := p.ci; k < len(p.comments); k++ {
 		l := p.comments[k].Pos.Line
-		if l >= a && l <= b {
+		if l >= a && l < b {
 			return true
 		}
-		if l > b {
+		if l >= b {
 			break
 		}
 	}
@@ -644,7 +646,11 @@ func (p *printer) expr(e syntax.Expr, min int) {
 			left = prec + 1
 		}
 		p.expr(e.X, left)
-		p.w(" " + e.Op + " ")
+		if e.Op == ".." {
+			p.w("..")
+		} else {
+			p.w(" " + e.Op + " ")
+		}
 		p.expr(e.Y, right)
 	case *syntax.If:
 		p.ifExpr(e, false)

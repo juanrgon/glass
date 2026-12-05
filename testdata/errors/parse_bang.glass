@@ -1,0 +1,3 @@
+fn flip(b: Bool) -> Bool {
+    !b // ERROR "Glass has no ! operator"
+}
