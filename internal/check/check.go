@@ -2728,6 +2728,16 @@ func hostOf(e syntax.Expr) string {
 			return "*"
 		}
 	}
+	// A host written with % escapes is not worth decoding.
+	if i := strings.Index(text, "//"); i >= 0 {
+		auth := text[i+2:]
+		if j := strings.IndexAny(auth, "/?#"); j >= 0 {
+			auth = auth[:j]
+		}
+		if strings.Contains(auth, "%") {
+			return "*"
+		}
+	}
 	if u, err := url.Parse(text); err == nil && u.Host != "" {
 		return u.Hostname()
 	}

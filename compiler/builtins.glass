@@ -500,7 +500,7 @@ fn is_scheme(s: Str) -> Bool {
         return false
     }
     for (i, ch) in enumerate(chars(s)) {
-        let fine = is_letter(ch) or i > 0 and (is_digit(ch) or ch == "+" or ch == "-" or ch == ".")
+        let fine = ascii_letter(ch) or i > 0 and (ascii_digit(ch) or ch == "+" or ch == "-" or ch == ".")
         if not fine {
             return false
         }
@@ -508,9 +508,53 @@ fn is_scheme(s: Str) -> Bool {
     true
 }
 
+fn ascii_letter(ch: Str) -> Bool {
+    let n = char_code(ch)
+    n >= 65 and n <= 90 or n >= 97 and n <= 122
+}
+
+fn ascii_digit(ch: Str) -> Bool {
+    let n = char_code(ch)
+    n >= 48 and n <= 57
+}
+
+// host_char says whether ch may appear in a host name. Characters past
+// ASCII are allowed, as Go's url.Parse allows them.
+fn host_char(ch: Str) -> Bool {
+    if char_code(ch) >= 128 or ascii_letter(ch) or ascii_digit(ch) {
+        return true
+    }
+    contains("-_.~!$&'()*+,;=:[]<>\"", ch)
+}
+
+// user_char says whether ch may appear in the user part of a URL, as in
+// user:secret@host.
+fn user_char(ch: Str) -> Bool {
+    if ascii_letter(ch) or ascii_digit(ch) {
+        return true
+    }
+    contains("-._:~!$&'()*+,;=%@", ch)
+}
+
 // url_host is the host name of a URL, without a port, or "*" when it has
 // none, like Go's url.Parse followed by Hostname.
 fn url_host(text: Str) -> Str {
+    // A host written with % escapes is not worth decoding.
+    match index_of(text, "//") {
+        Some(at) => {
+            let auth = slice(text, at + 2, len(text))
+            var end = len(auth)
+            for (i, ch) in enumerate(chars(auth)) {
+                if (ch == "/" or ch == "?" or ch == "#") and i < end {
+                    end = i
+                }
+            }
+            if contains(slice(auth, 0, end), "%") {
+                return "*"
+            }
+        }
+        None => ()
+    }
     var rest = text
     match index_of(rest, "://") {
         Some(at) => {
@@ -539,13 +583,30 @@ fn url_host(text: Str) -> Str {
         }
     }
     if at_sign >= 0 {
+        let user = slice(host, 0, at_sign)
+        if not all(chars(user), fn(ch: Str) -> Bool { user_char(ch) }) {
+            return "*"
+        }
         host = slice(host, at_sign + 1, len(host))
     }
+    if not all(chars(host), fn(ch: Str) -> Bool { host_char(ch) }) {
+        return "*"
+    }
     if host.starts_with("[") {
-        return match index_of(host, "]") {
-            Some(close) => slice(host, 1, close)
-            None => "*"
+        let close = match index_of(host, "]") {
+            Some(at) => at
+            None => {
+                return "*"
+            }
         }
+        let after = slice(host, close + 1, len(host))
+        if after != "" and not (after.starts_with(":") and all(
+            chars(slice(after, 1, len(after))),
+            fn(ch: Str) -> Bool { ascii_digit(ch) },
+        )) {
+            return "*"
+        }
+        return slice(host, 1, close)
     }
     var colon = -1
     for (i, ch) in enumerate(chars(host)) {
@@ -555,7 +616,7 @@ fn url_host(text: Str) -> Str {
     }
     if colon >= 0 {
         let port = slice(host, colon + 1, len(host))
-        if not all(chars(port), fn(ch: Str) -> Bool { is_digit(ch) }) {
+        if not all(chars(port), fn(ch: Str) -> Bool { ascii_digit(ch) }) {
             return "*"
         }
         host = slice(host, 0, colon)
