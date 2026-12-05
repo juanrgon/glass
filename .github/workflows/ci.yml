@@ -29,5 +29,9 @@ jobs:
       - name: glass fmt and test
         run: |
           go build -o glass ./cmd/glass
-          ./glass fmt -check examples testdata/programs
-          ./glass test examples testdata/programs
+          ./glass fmt -check examples testdata/programs testdata/cases compiler
+          ./glass test examples testdata/programs compiler
+      - name: generated files are up to date
+        run: |
+          scripts/seed.sh
+          git diff --exit-code || (echo "run scripts/seed.sh and commit the result" && exit 1)
