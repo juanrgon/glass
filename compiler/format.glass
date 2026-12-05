@@ -765,7 +765,12 @@ fn expr(mut p: Printer, e: Expr, min_prec: Int) {
                 if part.is_expr {
                     w(mut p, "\{")
                     if k < len(s.exprs) {
+                        // A string cannot hold a line break, so the
+                        // expression stays on one line.
+                        let was_flat = p.flat
+                        p.flat = true
                         expr(mut p, s.exprs[k], 0)
+                        p.flat = was_flat
                     } else {
                         w(mut p, part.text)
                     }

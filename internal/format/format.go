@@ -654,7 +654,12 @@ func (p *printer) expr(e syntax.Expr, min int) {
 			if part.IsExpr {
 				p.w("{")
 				if k < len(e.Exprs) {
+					// A string cannot hold a line break, so the
+					// expression stays on one line.
+					wasFlat := p.flat
+					p.flat = true
 					p.expr(e.Exprs[k], 0)
+					p.flat = wasFlat
 				} else {
 					p.w(part.Text)
 				}
