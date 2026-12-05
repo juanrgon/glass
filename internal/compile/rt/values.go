@@ -225,7 +225,9 @@ func ReprBool(b bool) string {
 }
 
 // ReprRange prints lo..hi.
-func ReprRange(r Range) string { return strconv.FormatInt(r.Lo, 10) + ".." + strconv.FormatInt(r.Hi, 10) }
+func ReprRange(r Range) string {
+	return strconv.FormatInt(r.Lo, 10) + ".." + strconv.FormatInt(r.Hi, 10)
+}
 
 // LenStr counts the characters in text.
 func LenStr(s string) int64 { return int64(len([]rune(s))) }
