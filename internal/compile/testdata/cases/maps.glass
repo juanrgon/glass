@@ -1,0 +1,132 @@
+type Item {
+    name: Str
+    tags: List[Str]
+}
+
+fn count_words(text: Str) -> Map[Str, Int] {
+    var counts: Map[Str, Int] = [:]
+    for w in split(text, " ") {
+        if contains(counts, w) {
+            counts[w] = counts[w] + 1
+        } else {
+            counts[w] = 1
+        }
+    }
+    counts
+}
+
+fn lookup(m: Map[Str, Int], k: Str) -> Int {
+    match get(m, k) {
+        Some(n) => n
+        None => 0
+    }
+}
+
+type Shop {
+    stock: Map[Str, Int]
+}
+
+fn restock(mut stock: Map[Str, Int], name: Str) {
+    stock[name] = 10
+}
+
+example "maps are values" {
+    var a = ["x": 1]
+    let b = a
+    a["x"] = 2
+    a["y"] = 3
+    expect b == ["x": 1]
+    expect a == ["y": 3, "x": 2]
+    var shop = Shop(stock: ["pen": 1])
+    let before = shop
+    restock(mut a, "z")
+    var stock = shop.stock
+    restock(mut stock, "ink")
+    shop.stock = stock
+    expect before.stock == ["pen": 1]
+    expect shop.stock == ["pen": 1, "ink": 10]
+    expect a["z"] == 10
+    var nested = ["outer": ["inner": 1]]
+    let inner_copy = nested["outer"]
+    var inner = nested["outer"]
+    inner["inner"] = 2
+    nested["outer"] = inner
+    expect inner_copy == ["inner": 1]
+    expect nested == ["outer": ["inner": 2]]
+    let in_list = [a, a]
+    a["x"] = 99
+    expect in_list[0]["x"] == 2
+    var shops = [shop, shop]
+    let old_shops = shops
+    shops[0].stock["pen"] = 5
+    shop.stock["pen"] = 7
+    expect shops[0].stock["pen"] == 5
+    expect shops[1].stock["pen"] == 1
+    expect old_shops[0].stock["pen"] == 1
+    expect shop.stock["pen"] == 7
+    let prices = [
+        "apple": 1.25,
+        "banana": 0.50,
+        "cherry": 3.00,
+        "dragon fruit": 4.75,
+        "elderberry": 2.10,
+    ]
+    expect len(prices) == 5
+}
+
+example "order is the order keys were added" {
+    var m: Map[Int, Str] = [:]
+    m[3] = "c"
+    m[1] = "a"
+    m[2] = "b"
+    m[3] = "C"
+    expect keys(m) == [3, 1, 2]
+    remove(mut m, 1)
+    m[1] = "A"
+    expect keys(m) == [3, 2, 1]
+    expect values(m) == ["C", "b", "A"]
+    remove(mut m, 42)
+    expect len(m) == 3
+}
+
+example "lots of removes" {
+    var m: Map[Int, Int] = [:]
+    for i in 0..100 {
+        m[i] = i * i
+    }
+    for i in 0..90 {
+        remove(mut m, i)
+    }
+    expect keys(m) == [90, 91, 92, 93, 94, 95, 96, 97, 98, 99]
+    expect m[95] == 9025
+}
+
+fn main()
+    uses console
+{
+    let c = count_words("a b a c b a")
+    print(c)
+    print(keys(c))
+    print(values(c))
+    print(len(c))
+    print(lookup(c, "a"))
+    print(lookup(c, "z"))
+    var m = ["x": [1, 2], "y": [3]]
+    let copy = m
+    var xs = m["x"]
+    push(mut xs, 9)
+    m["x"] = xs
+    print(m)
+    print(copy)
+    remove(mut m, "x")
+    print(m)
+    print(copy == ["y": [3], "x": [1, 2]])
+    let d = [0.5: "half", 1.0 / 3.0: "third"]
+    print(d[1.0 / 3.0])
+    print(get(d, 0.33333333333333333333))
+    let by_item = [Item(name: "a", tags: []): 1]
+    print(by_item[Item(name: "a", tags: [])])
+    let e: Map[Int, Str] = [:]
+    print(e)
+    print(c["nope"])
+}

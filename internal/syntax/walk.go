@@ -29,6 +29,11 @@ func inspect(e Expr, f func(Expr) bool, fs func(Stmt)) {
 		for _, x := range e.Elems {
 			Inspect(x, f)
 		}
+	case *MapLit:
+		for i := range e.Keys {
+			Inspect(e.Keys[i], f)
+			Inspect(e.Vals[i], f)
+		}
 	case *Call:
 		Inspect(e.Fn, f)
 		for _, a := range e.Args {

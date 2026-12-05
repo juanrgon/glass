@@ -255,6 +255,13 @@ type ListLit struct {
 	Elems []Expr
 }
 
+// MapLit is ["a": 1, "b": 2], or [:] for an empty map.
+type MapLit struct {
+	at
+	Keys []Expr
+	Vals []Expr
+}
+
 // Arg is a call argument. Name is set for named arguments. Mut marks a
 // mutable argument: push(mut xs, 1).
 type Arg struct {
@@ -371,6 +378,7 @@ func (*BoolLit) exprNode()   {}
 func (*UnitLit) exprNode()   {}
 func (*Name) exprNode()      {}
 func (*ListLit) exprNode()   {}
+func (*MapLit) exprNode()    {}
 func (*Call) exprNode()      {}
 func (*FieldExpr) exprNode() {}
 func (*Index) exprNode()     {}

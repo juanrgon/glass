@@ -1,6 +1,9 @@
 package rt
 
-import "strings"
+import (
+	"sort"
+	"strings"
+)
 
 // Map is a Glass map. It keeps keys in the order they were first added,
 // so programs print the same thing every run. Like List, it is a value:
@@ -190,6 +193,25 @@ func MapEqual[K, V any](a, b Map[K, V], ops *MapOps[K, V], eq func(V, V) bool) b
 		}
 	})
 	return ok
+}
+
+// MapAt looks up a key that must be there, as m[k] does. show prints the
+// key for the error message.
+func MapAt[K, V any](m Map[K, V], k K, ops *MapOps[K, V], show func(K) string, pos int32) V {
+	v, ok := MapGet(m, k, ops)
+	if !ok {
+		Fail(pos, nil, "key %s is not in this map; use get(m, k) when it may be missing", show(k))
+	}
+	return v
+}
+
+// KeyMap gives an exact string for a map, the same for equal maps no
+// matter what order their keys were added in.
+func KeyMap[K, V any](m Map[K, V], rk func(K) string, rv func(V) string) string {
+	var parts []string
+	MapEach(m, func(k K, v V) { parts = append(parts, rk(k)+": "+rv(v)) })
+	sort.Strings(parts)
+	return "[" + strings.Join(parts, ", ") + "]"
 }
 
 // ReprMap prints a map like ["a": 1, "b": 2].

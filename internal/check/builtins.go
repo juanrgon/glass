@@ -41,12 +41,46 @@ func init() {
 			c.useEffect(syntax.Effect{Name: "console"}, e.P, "stdin")
 			return tStr
 		}},
-		"len": {params: []string{"x"}, doc: "length of a List or Str", check: func(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {
+		"len": {params: []string{"x"}, doc: "length of a List, Map or Str", check: func(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {
 			t := c.expr(a[0], nil)
-			if _, ok := t.(*List); !ok && !isBasic(t, "Str") && !isInvalid(t) {
-				c.errorf(a[0].At(), "", "len needs a List or Str, not %s", typeStr(t))
+			switch t.(type) {
+			case *List, *Map:
+			default:
+				if !isBasic(t, "Str") && !isInvalid(t) {
+					c.errorf(a[0].At(), "", "len needs a List, Map or Str, not %s", typeStr(t))
+				}
 			}
 			return tInt
+		}},
+		"keys": {params: []string{"m"}, doc: "the keys of a Map, in the order they were added", check: func(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {
+			if m := c.mapArg(a[0], "keys"); m != nil {
+				return &List{Elem: m.Key}
+			}
+			return tInvalid
+		}},
+		"values": {params: []string{"m"}, doc: "the values of a Map, in the order their keys were added", check: func(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {
+			if m := c.mapArg(a[0], "values"); m != nil {
+				return &List{Elem: m.Val}
+			}
+			return tInvalid
+		}},
+		"get": {params: []string{"m", "key"}, doc: "Option.Some(value) for key, or Option.None if the Map does not have it", check: func(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {
+			m := c.mapArg(a[0], "get")
+			if m == nil {
+				c.expr(a[1], nil)
+				return tInvalid
+			}
+			c.argType(a[1], m.Key, "the key for get")
+			return instEnum(c.prelude("Option").(*Enum), []Type{m.Val})
+		}},
+		"remove": {params: []string{"mut m", "key"}, doc: "take key and its value out of a Map; does nothing if the key is not there", check: func(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {
+			m := c.mapArg(a[0], "remove")
+			if m == nil {
+				c.expr(a[1], nil)
+				return tUnit
+			}
+			c.argType(a[1], m.Key, "the key for remove")
+			return tUnit
 		}},
 		"push": {params: []string{"mut xs", "x"}, doc: "add x to the end of xs", check: func(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {
 			lt := c.listArg(a[0], "push")
@@ -122,16 +156,18 @@ func init() {
 			}
 			return lt.Elem
 		}},
-		"contains": {params: []string{"xs", "x"}, doc: "whether a List has an item, or a Str has a piece of text", check: func(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {
+		"contains": {params: []string{"xs", "x"}, doc: "whether a List has an item, a Map has a key, or a Str has a piece of text", check: func(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {
 			t := c.expr(a[0], nil)
 			switch tt := t.(type) {
 			case *List:
 				c.argType(a[1], tt.Elem, "the item for contains")
+			case *Map:
+				c.argType(a[1], tt.Key, "the key for contains")
 			default:
 				if isBasic(t, "Str") {
 					c.argType(a[1], tStr, "the text for contains")
 				} else if !isInvalid(t) {
-					c.errorf(a[0].At(), "", "contains needs a List or Str, not %s", typeStr(t))
+					c.errorf(a[0].At(), "", "contains needs a List, Map or Str, not %s", typeStr(t))
 				}
 			}
 			return tBool
@@ -292,6 +328,27 @@ func (c *checker) listArg(e syntax.Expr, fname string) *List {
 	}
 	if !isInvalid(t) {
 		c.errorf(e.At(), "", "%s needs a List, not %s", fname, typeStr(t))
+	}
+	return nil
+}
+
+func (c *checker) mapArg(e syntax.Expr, fname string) *Map {
+	t := c.expr(e, nil)
+	if m, ok := t.(*Map); ok {
+		if m.Key == nil || m.Val == nil {
+			k, v := m.Key, m.Val
+			if k == nil {
+				k = tInvalid
+			}
+			if v == nil {
+				v = tInvalid
+			}
+			return &Map{Key: k, Val: v}
+		}
+		return m
+	}
+	if !isInvalid(t) {
+		c.errorf(e.At(), "", "%s needs a Map, not %s", fname, typeStr(t))
 	}
 	return nil
 }

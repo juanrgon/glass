@@ -43,6 +43,7 @@ The basic types are:
 | `Str`  | `"hi {name}"`    | text; `{expr}` puts a value inside           |
 | `Bool` | `true`, `false`  | the only thing `if` and `while` accept       |
 | `List[T]` | `[1, 2, 3]`   | ordered values of one type                   |
+| `Map[K, V]` | `["a": 1]`  | values found by key; see Maps below          |
 | `()`   |                  | "nothing", returned by functions with no result |
 
 Glass has no floats and no `null`. Nothing converts on its own: use
@@ -229,6 +230,53 @@ is handled:
         None => "not in stock"
     }
 ```
+
+## Maps
+
+A `Map[K, V]` finds a value by its key. Write one with `key: value`
+pairs, or `[:]` for an empty map:
+
+```glass
+    let ages = ["Ada": 36, "Alan": 41]
+```
+
+`m[k]` reads a value and `m[k] = v` adds or replaces one:
+
+```glass
+fn count_titles(books: List[Book]) -> Map[Str, Int] {
+    var counts: Map[Str, Int] = [:]
+    for b in books {
+        if contains(counts, b.title) {
+            counts[b.title] = counts[b.title] + 1
+        } else {
+            counts[b.title] = 1
+        }
+    }
+    counts
+}
+```
+
+Reading a key that isn't there stops the program. When a key may be
+missing, `get(m, k)` gives an `Option` instead:
+
+```glass
+    expect get(ages, "Grace") == Option.None
+```
+
+The other map functions are `len(m)`, `contains(m, k)`, `keys(m)`,
+`values(m)` and `remove(mut m, k)`.
+
+A map keeps its keys in the order they were added, so `keys(m)` and
+printing give the same answer every run. `for` can't loop over a map
+directly: loop over `keys(m)` or `values(m)`, so the reader can see
+which one you mean.
+
+Maps are values, like lists. You can't change a value inside a map in
+place, like `m[k].count = 1`. Copy it out, change it, and put it back
+with `m[k] = v`, so every change to a map is a line that says `m[...] =`.
+
+A key can be any type that can be compared with `==`, which leaves out
+functions.
 
 ## Errors
 

@@ -301,9 +301,21 @@ func (g *gen) eqExpr(t check.Type, a, b string) string {
 
 // reprFn returns the name of a func(T) string that prints a value as
 // Glass source would write it.
-func (g *gen) reprFn(t check.Type) string {
+func (g *gen) reprFn(t check.Type) string { return g.reprOrKey(t, false) }
+
+// keyFn returns the name of a func(T) string that gives a different
+// string for every value of t that == tells apart. It is like repr, but
+// decimals are exact and map entries are sorted.
+func (g *gen) keyFn(t check.Type) string { return g.reprOrKey(t, true) }
+
+func (g *gen) reprOrKey(t check.Type, exact bool) string {
 	gt := g.gotype(t)
-	name := fmt.Sprintf("repr%d", g.id(t))
+	prefix := "repr"
+	if exact {
+		prefix = "key"
+	}
+	name := fmt.Sprintf("%s%d", prefix, g.id(t))
+	sub := func(t check.Type) string { return g.reprOrKey(t, exact) }
 	return g.helper(name, func(sb *strings.Builder) {
 		fmt.Fprintf(sb, "func %s(v %s) string {\n", name, gt)
 		switch t := t.(type) {
@@ -312,7 +324,11 @@ func (g *gen) reprFn(t check.Type) string {
 			case "Int":
 				fmt.Fprintf(sb, "\treturn rt.ReprInt(v, %q)\n", t.Unit)
 			case "Dec":
-				fmt.Fprintf(sb, "\treturn rt.ReprDec(v, %q)\n", t.Unit)
+				if exact {
+					sb.WriteString("\treturn rt.DecKey(v)\n")
+				} else {
+					fmt.Fprintf(sb, "\treturn rt.ReprDec(v, %q)\n", t.Unit)
+				}
 			case "Str":
 				sb.WriteString("\treturn rt.ReprStr(v)\n")
 			case "Bool":
@@ -323,15 +339,19 @@ func (g *gen) reprFn(t check.Type) string {
 				sb.WriteString("\treturn rt.ReprRange(v)\n")
 			}
 		case *check.List:
-			fmt.Fprintf(sb, "\treturn rt.ReprList(v, %s)\n", g.reprFn(t.Elem))
+			fmt.Fprintf(sb, "\treturn rt.ReprList(v, %s)\n", sub(t.Elem))
 		case *check.Map:
-			fmt.Fprintf(sb, "\treturn rt.ReprMap(v, %s, %s)\n", g.reprFn(t.Key), g.reprFn(t.Val))
+			if exact {
+				fmt.Fprintf(sb, "\treturn rt.KeyMap(v, %s, %s)\n", sub(t.Key), sub(t.Val))
+			} else {
+				fmt.Fprintf(sb, "\treturn rt.ReprMap(v, %s, %s)\n", sub(t.Key), sub(t.Val))
+			}
 		case *check.Result:
-			ok := "\"ok(\" + " + g.reprFn(t.Ok) + "(v.V) + \")\""
+			ok := "\"ok(\" + " + sub(t.Ok) + "(v.V) + \")\""
 			if b, isBasic := t.Ok.(*check.Basic); isBasic && b.Name == "()" {
 				ok = "\"ok()\""
 			}
-			fmt.Fprintf(sb, "\tif v.Ok {\n\t\treturn %s\n\t}\n\treturn \"err(\" + %s(v.E) + \")\"\n", ok, g.reprFn(t.Err))
+			fmt.Fprintf(sb, "\tif v.Ok {\n\t\treturn %s\n\t}\n\treturn \"err(\" + %s(v.E) + \")\"\n", ok, sub(t.Err))
 		case *check.Record:
 			parts := []string{strconv.Quote(t.Name + "(")}
 			for i, f := range t.Fields() {
@@ -339,7 +359,7 @@ func (g *gen) reprFn(t check.Type) string {
 				if i == 0 {
 					sep = ""
 				}
-				parts = append(parts, strconv.Quote(sep+f.Name+": "), g.reprFn(f.Type)+"(v.F_"+f.Name+")")
+				parts = append(parts, strconv.Quote(sep+f.Name+": "), sub(f.Type)+"(v.F_"+f.Name+")")
 			}
 			parts = append(parts, `")"`)
 			fmt.Fprintf(sb, "\treturn %s\n", strings.Join(parts, " + "))
@@ -357,7 +377,7 @@ func (g *gen) reprFn(t check.Type) string {
 					if k > 0 {
 						parts = append(parts, `", "`)
 					}
-					parts = append(parts, fmt.Sprintf("%s(a.F%d)", g.reprFn(p), k))
+					parts = append(parts, fmt.Sprintf("%s(a.F%d)", sub(p), k))
 				}
 				parts = append(parts, `")"`)
 				fmt.Fprintf(sb, "\t\treturn %s\n", strings.Join(parts, " + "))
@@ -489,8 +509,7 @@ func (g *gen) hashFn(t check.Type) string {
 		if b, ok := t.(*check.Basic); ok && b.Name != "Dec" {
 			sb.WriteString("\treturn v\n")
 		} else {
-			// repr is exact and unique for every value of a type.
-			fmt.Fprintf(sb, "\treturn %s(v)\n", g.reprFn(t))
+			fmt.Fprintf(sb, "\treturn %s(v)\n", g.keyFn(t))
 		}
 		sb.WriteString("}\n\n")
 	})

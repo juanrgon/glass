@@ -33,6 +33,10 @@
       "pass": true
     },
     {
+      "name": "maps",
+      "pass": true
+    },
+    {
       "name": "files are not available in examples",
       "pass": true
     }
