@@ -1,0 +1,1566 @@
+// Writing Go for statements, expressions, patterns and calls.
+
+use ast.{Pos, Expr, Arg, Stmt, Pattern, PTuple, EBlock, ECall, EField, EStr, EBinary, EIf, EMatch, ELambda, ETry, EWith, SFor, SAssign, pos_str}
+use types.{Ty, FnTy, Named, VariantTy, t_int, t_bool, ty_str, subst, is_never, is_unknown, complete, merged, is_basic, is_generic, record_field, enum_variant}
+use checker.{FnInfo}
+use builtins.{is_builtin}
+use text.{go_quote}
+use gen.{Gen, Local, FnState, never, unit_v, fail, emit, write, new_tmp, push_scope, pop_scope, define, lookup, must_lookup, read_local, addr_local, enter_sub, leave_sub, raw, type_of, fpos, dec_lit, const_ref, instance, fn_info_of, fn_ty_of, split_tail, write_body, tabs, explain, add_fn, inst_ty}
+use gen_types.{gotype, eq_expr, repr_fn, show_expr, sh_fn, share, cmp_expr, map_ops, variant, tag, variant_index, hc, is_unit_ty, named_of}
+use gen_builtins.{builtin}
+
+// Job is one expression for seq to compile: as a plain expression, as a
+// value to copy, as a place to change, or as text for a string.
+enum Job {
+    E(Expr, Ty)
+    V(Expr, Ty)
+    L(Expr)
+    S(Expr)
+}
+
+fn run_job(mut g: Gen, j: Job) -> Str {
+    match j {
+        E(x, want) => expr(mut g, x, want)
+        V(x, want) => val(mut g, x, want)
+        L(x) => lvalue(mut g, x)
+        S(x) => {
+            let v = expr(mut g, x, Ty.Unknown)
+            if v == never {
+                return never
+            }
+            let t = type_of(g, x, Ty.Unknown)
+            show_expr(mut g, t, v)
+        }
+    }
+}
+
+// arg_job compiles a function argument. A parameter can never be changed,
+// and every place that keeps a value (a variable, a field, a list, a
+// return) shares it first, so an argument is passed without sharing it.
+// The exception is a call that also takes a mut argument: the callee
+// could change one through the other, so the rest are shared.
+fn arg_job(x: Expr, want: Ty, shared: Bool) -> Job {
+    if shared {
+        Job.V(x, want)
+    } else {
+        Job.E(x, want)
+    }
+}
+
+fn atomic(s: Str) -> Bool {
+    if starts_with(s, "_t") or starts_with(s, "_dec") or s == "true" or s == "false" or s == unit_v {
+        return not has_any(s, ".()[ ")
+    }
+    if starts_with(s, "int64(") and not contains(slice(s, 6, len(s)), "(") {
+        return true
+    }
+    if starts_with(s, "\"") {
+        return one_literal(s)
+    }
+    false
+}
+
+fn has_any(s: Str, set: Str) -> Bool {
+    for ch in chars(set) {
+        if contains(s, ch) {
+            return true
+        }
+    }
+    false
+}
+
+// one_literal says whether s is exactly one Go string literal.
+fn one_literal(s: Str) -> Bool {
+    let cs = chars(s)
+    let n = len(cs)
+    if n < 2 or cs[n - 1] != "\"" {
+        return false
+    }
+    var i = 1
+    while i < n - 1 {
+        let ch = cs[i]
+        if ch == "\\" {
+            i = i + 2
+        } else if ch == "\"" or ch == "\n" {
+            return false
+        } else {
+            i = i + 1
+        }
+    }
+    i == n - 1
+}
+
+// seq compiles jobs left to right. When a later one needs statements of
+// its own, earlier results are saved in temps first, so they still run
+// first.
+fn seq(mut g: Gen, jobs: List[Job]) -> (List[Str], Bool) {
+    var out: List[Str] = []
+    var spilled: List[Str] = []
+    for j in jobs {
+        let saved = g.f.buf
+        g.f.buf = []
+        let s = run_job(mut g, j)
+        let sub = g.f.buf
+        g.f.buf = saved
+        if len(sub) > 0 {
+            for k in 0..len(out) {
+                let prev = out[k]
+                if not atomic(prev) {
+                    let t = new_tmp(mut g)
+                    emit(mut g, t + " := " + prev)
+                    out[k] = t
+                    push(mut spilled, t)
+                }
+            }
+            for line in sub {
+                push(mut g.f.buf, line)
+            }
+        }
+        if s == never {
+            for t in spilled {
+                emit(mut g, "_ = " + t)
+            }
+            for prev in out {
+                if not atomic(prev) {
+                    emit(mut g, "_ = " + prev)
+                }
+            }
+            return ([], true)
+        }
+        push(mut out, s)
+    }
+    (out, false)
+}
+
+// spill saves a value in a temp unless it is already simple.
+fn spill(mut g: Gen, s: Str) -> Str {
+    if atomic(s) {
+        return s
+    }
+    let t = new_tmp(mut g)
+    emit(mut g, t + " := " + s)
+    t
+}
+
+// ---- loops ----
+
+// loop_begin starts a labeled Go for statement. head is the for clause,
+// like "for {". Every loop is labeled because a Glass break may sit
+// inside generated code that Go would take as its own target.
+fn loop_begin(mut g: Gen, head: Str) -> Str {
+    let label = "L" + new_tmp(mut g)
+    emit(mut g, label + ":")
+    emit(mut g, head)
+    g.f.ind = g.f.ind + 1
+    push(mut g.f.loops, label)
+    label
+}
+
+// loop_end ends the body with a continue, so Go sees the label used even
+// when the Glass code has no break or continue.
+fn loop_end(mut g: Gen, label: Str) {
+    let _ = pop(mut g.f.loops)
+    emit(mut g, "continue " + label)
+    g.f.ind = g.f.ind - 1
+    emit(mut g, "\}")
+}
+
+// ---- statements ----
+
+fn stmt(mut g: Gen, s: Stmt) {
+    match s {
+        Let(l) => {
+            let t = subst(get_or(get(g.c.lets, l.id), Ty.Unknown), g.f.subst)
+            let v = val(mut g, l.value, t)
+            if v == never {
+                return
+            }
+            match l.pat {
+                Some(pt) => {
+                    let tv = new_tmp(mut g)
+                    emit(mut g, tv + " := " + v)
+                    var conds: List[Str] = []
+                    var binds: List[Bind] = []
+                    pattern(mut g, Pattern.Tuple(pt), tv, t, mut conds, mut binds)
+                    if len(binds) == 0 {
+                        emit(mut g, "_ = " + tv)
+                    }
+                    bind_all(mut g, binds)
+                    return
+                }
+                None => ()
+            }
+            if l.name == "_" {
+                discard(mut g, v)
+                return
+            }
+            let lc = define(mut g, l.name, t, false)
+            let gt = gotype(mut g, t)
+            emit(mut g, "var " + lc.go_name + " " + gt + " = " + v)
+            emit(mut g, "_ = " + lc.go_name)
+        }
+        Assign(a) => assign(mut g, a)
+        Return(r) => match r.value {
+            None => emit(mut g, "return rt.Unit\{\}")
+            Some(x) => {
+                let v = val(mut g, x, g.f.ret)
+                if v != never {
+                    emit(mut g, "return " + v)
+                }
+            }
+        }
+        For(fs) => for_stmt(mut g, fs)
+        While(w) => {
+            let label = loop_begin(mut g, "for \{")
+            let c = expr(mut g, w.cond, t_bool)
+            if c != never {
+                emit(mut g, "if !(" + c + ") \{")
+                emit(mut g, "\tbreak")
+                emit(mut g, "\}")
+                let p = fpos(mut g, w.span.start)
+                emit(mut g, "rt.Step(" + p + ")")
+                block_stmts(mut g, w.body)
+            }
+            loop_end(mut g, label)
+        }
+        Break(_) => jump(mut g, "break")
+        Continue(_) => jump(mut g, "continue")
+        Expect(x) => {
+            let c = expr(mut g, x.cond, t_bool)
+            if c == never {
+                return
+            }
+            emit(mut g, "if !(" + c + ") \{")
+            g.f.ind = g.f.ind + 1
+            let p = fpos(mut g, x.span.start)
+            let ex = explain(mut g, x.cond)
+            emit(mut g, "rt.ExpectFailed(" + p + ", " + go_quote(x.src) + ", " + ex + ")")
+            g.f.ind = g.f.ind - 1
+            emit(mut g, "\}")
+        }
+        ExprStmt(es) => {
+            let v = expr(mut g, es.x, Ty.Unknown)
+            if v != never {
+                discard(mut g, v)
+            }
+        }
+    }
+}
+
+fn jump(mut g: Gen, word: Str) {
+    let n = len(g.f.loops)
+    if n == 0 {
+        fail(mut g, "compile: " + word + " outside a loop")
+        return
+    }
+    emit(mut g, word + " " + g.f.loops[n - 1])
+}
+
+fn discard(mut g: Gen, v: Str) {
+    if v == unit_v or v == never or v == "" {
+        return
+    }
+    if starts_with(v, "rt.Print(") or starts_with(v, "rt.Push(") or starts_with(v, "rt.DbPut(") {
+        emit(mut g, v)
+        return
+    }
+    emit(mut g, "_ = " + v)
+}
+
+// block_stmts writes a block's statements in a new scope, discarding its
+// value.
+fn block_stmts(mut g: Gen, b: EBlock) {
+    push_scope(mut g)
+    for s in b.stmts {
+        stmt(mut g, s)
+    }
+    pop_scope(mut g)
+}
+
+fn for_stmt(mut g: Gen, s: SFor) {
+    let it = type_of(g, s.iter, Ty.Unknown)
+    match it {
+        ListOf(el) => {
+            let xs = val(mut g, s.iter, it)
+            if xs == never {
+                return
+            }
+            push_scope(mut g)
+            let label = loop_begin(mut g, "for _, _it := range (" + xs + ").Items() \{")
+            match s.pat {
+                Some(pt) => {
+                    var conds: List[Str] = []
+                    var binds: List[Bind] = []
+                    pattern(mut g, Pattern.Tuple(pt), "_it", el, mut conds, mut binds)
+                    emit(mut g, "_ = _it")
+                    bind_all(mut g, binds)
+                }
+                None => {
+                    let l = define(mut g, s.name, el, false)
+                    emit(mut g, l.go_name + " := _it")
+                    emit(mut g, "_ = " + l.go_name)
+                }
+            }
+            let p = fpos(mut g, s.span.start)
+            emit(mut g, "rt.Step(" + p + ")")
+            block_stmts(mut g, s.body)
+            loop_end(mut g, label)
+            pop_scope(mut g)
+        }
+        _ because "anything else is a range" => {
+            var lo = ""
+            var hi = ""
+            var is_range = false
+            match s.iter {
+                Binary(r) => if r.op == ".." {
+                    is_range = true
+                    let (parts, nv) = seq(mut g, [Job.E(r.x, t_int), Job.E(r.y, t_int)])
+                    if nv {
+                        return
+                    }
+                    lo = spill(mut g, parts[0])
+                    hi = spill(mut g, parts[1])
+                }
+                _ because "other ranges are values" => ()
+            }
+            if not is_range {
+                let rv0 = expr(mut g, s.iter, it)
+                if rv0 == never {
+                    return
+                }
+                let rv = spill(mut g, rv0)
+                lo = rv + ".Lo"
+                hi = rv + ".Hi"
+            }
+            push_scope(mut g)
+            let l = define(mut g, s.name, t_int, false)
+            let n = l.go_name
+            let label = loop_begin(
+                mut g,
+                "for " + n + " := " + lo + "; " + n + " < " + hi + "; " + n + "++ \{",
+            )
+            emit(mut g, "_ = " + n)
+            let p = fpos(mut g, s.span.start)
+            emit(mut g, "rt.Step(" + p + ")")
+            block_stmts(mut g, s.body)
+            loop_end(mut g, label)
+            pop_scope(mut g)
+        }
+    }
+}
+
+fn assign(mut g: Gen, s: SAssign) {
+    let t = type_of(g, s.target, Ty.Unknown)
+    let v0 = val(mut g, s.value, t)
+    if v0 == never {
+        return
+    }
+    match s.target {
+        Name(n) => {
+            let l = must_lookup(g, n.name)
+            emit(mut g, read_local(l) + " = " + v0)
+            return
+        }
+        _ because "other targets go through a pointer" => ()
+    }
+    let v = spill(mut g, v0)
+    match s.target {
+        Index(ix) => match type_of(g, ix.x, Ty.Unknown) {
+            MapOf(kt, vt) => {
+                // m[k] = v adds or replaces an entry. The checker allows a
+                // map only as the last step of a target, so nothing inside
+                // it changes in place.
+                let p0 = lvalue(mut g, ix.x)
+                if p0 == never {
+                    return
+                }
+                let p = spill(mut g, p0)
+                let k = val(mut g, ix.index, kt)
+                if k == never {
+                    return
+                }
+                let ops = map_ops(mut g, Ty.MapOf(kt, vt))
+                emit(mut g, "rt.MapPut(" + p + ", " + k + ", " + v + ", " + ops + ")")
+                return
+            }
+            _ because "a list element is changed through a pointer" => ()
+        }
+        _ because "other targets go through a pointer" => ()
+    }
+    let p = lvalue(mut g, s.target)
+    if p == never {
+        return
+    }
+    emit(mut g, "*" + p + " = " + v)
+}
+
+// lvalue is a Go pointer to the place an assignment changes. Lists on the
+// way are made unique first, so the change never shows in a copy.
+fn lvalue(mut g: Gen, e: Expr) -> Str {
+    match e {
+        Name(n) => addr_local(must_lookup(g, n.name))
+        Field(fe) => {
+            let p = lvalue(mut g, fe.x)
+            if p == never {
+                return never
+            }
+            "&(*" + p + ").F_" + fe.name
+        }
+        Index(ix) => {
+            let p0 = lvalue(mut g, ix.x)
+            if p0 == never {
+                return never
+            }
+            let p = spill(mut g, p0)
+            let i = expr(mut g, ix.index, t_int)
+            if i == never {
+                return never
+            }
+            let elem = type_of(g, e, Ty.Unknown)
+            let sh = sh_fn(mut g, elem)
+            let at = fpos(mut g, ix.pos)
+            "rt.At(" + p + ", " + i + ", " + sh + ", " + at + ")"
+        }
+        _ because "the checker only allows names, fields and indexes" => {
+            fail(mut g, "compile: cannot assign to this expression")
+            never
+        }
+    }
+}
+
+// ---- expressions ----
+
+// val compiles e where its value is copied into a new place: a variable,
+// an argument, a field or a list. Lists inside are marked shared so a
+// later change to either copy does not show in the other.
+fn val(mut g: Gen, e: Expr, want: Ty) -> Str {
+    let s = expr(mut g, e, want)
+    if s == never {
+        return never
+    }
+    let t = type_of(g, e, want)
+    var x = e
+    match e {
+        Call(c) => match get(g.c.methods, c.id) {
+            Some(m) => {
+                x = Expr.Call(m)
+            }
+            None => ()
+        }
+        _ because "only calls can be methods" => ()
+    }
+    if hc(g, t) and not fresh(x) {
+        return share(mut g, t, s)
+    }
+    s
+}
+
+// share_captured shares the containers an anonymous function reads from
+// the function around it. The anonymous function can outlive the call,
+// and a parameter it reads was passed without sharing, so without this a
+// later change by the caller would show inside it.
+fn share_captured(mut g: Gen, e: ELambda) {
+    var names: List[Str] = []
+    names_in(Expr.Block(e.body), mut names)
+    var seen: Map[Str, Bool] = [:]
+    for n in names {
+        if contains(seen, n) {
+            continue
+        }
+        seen[n] = true
+        match lookup(g, n) {
+            Some(l) => if not l.ptr and hc(g, l.ty) {
+                let sv = share(mut g, l.ty, l.go_name)
+                emit(mut g, l.go_name + " = " + sv)
+            }
+            None => ()
+        }
+    }
+}
+
+// names_in lists the names used in e, in the order syntax.Inspect visits
+// them.
+fn names_in(e: Expr, mut out: List[Str]) {
+    match e {
+        Name(n) => push(mut out, n.name)
+        StrLit(s) => {
+            for x in s.exprs {
+                names_in(x, mut out)
+            }
+        }
+        ListLit(l) => {
+            for x in l.elems {
+                names_in(x, mut out)
+            }
+        }
+        TupleLit(l) => {
+            for x in l.elems {
+                names_in(x, mut out)
+            }
+        }
+        MapLit(m) => {
+            for i in 0..len(m.map_keys) {
+                names_in(m.map_keys[i], mut out)
+                names_in(m.vals[i], mut out)
+            }
+        }
+        Call(c) => {
+            names_in(c.callee, mut out)
+            for a in c.args {
+                names_in(a.value, mut out)
+            }
+        }
+        Field(fe) => names_in(fe.x, mut out)
+        Index(ix) => {
+            names_in(ix.x, mut out)
+            names_in(ix.index, mut out)
+        }
+        Unary(u) => names_in(u.x, mut out)
+        Binary(b) => {
+            names_in(b.x, mut out)
+            names_in(b.y, mut out)
+        }
+        If(i) => {
+            names_in(i.cond, mut out)
+            names_in(Expr.Block(i.then_block), mut out)
+            match i.else_part {
+                Some(x) => names_in(x, mut out)
+                None => ()
+            }
+        }
+        Match(m) => {
+            names_in(m.x, mut out)
+            for a in m.arms {
+                names_in_pat(a.pat, mut out)
+                match a.guard {
+                    Some(x) => names_in(x, mut out)
+                    None => ()
+                }
+                names_in(a.body, mut out)
+            }
+        }
+        Block(b) => {
+            for s in b.stmts {
+                names_in_stmt(s, mut out)
+            }
+        }
+        Lambda(l) => names_in(Expr.Block(l.body), mut out)
+        Try(t) => {
+            names_in(t.x, mut out)
+            match t.else_part {
+                Some(x) => names_in(x, mut out)
+                None => ()
+            }
+        }
+        With(w) => {
+            names_in(w.x, mut out)
+            for a in w.args {
+                names_in(a.value, mut out)
+            }
+        }
+        Ok(w) => names_in(w.x, mut out)
+        Err(w) => names_in(w.x, mut out)
+        _ because "literals use no names" => ()
+    }
+}
+
+fn names_in_stmt(s: Stmt, mut out: List[Str]) {
+    match s {
+        Let(l) => names_in(l.value, mut out)
+        Assign(a) => {
+            names_in(a.target, mut out)
+            names_in(a.value, mut out)
+        }
+        Return(r) => match r.value {
+            Some(x) => names_in(x, mut out)
+            None => ()
+        }
+        For(fs) => {
+            names_in(fs.iter, mut out)
+            names_in(Expr.Block(fs.body), mut out)
+        }
+        While(w) => {
+            names_in(w.cond, mut out)
+            names_in(Expr.Block(w.body), mut out)
+        }
+        Expect(x) => names_in(x.cond, mut out)
+        ExprStmt(es) => names_in(es.x, mut out)
+        _ because "break and continue use no names" => ()
+    }
+}
+
+fn names_in_pat(p: Pattern, mut out: List[Str]) {
+    match p {
+        Lit(l) => names_in(l.lit, mut out)
+        Variant(v) => {
+            for a in v.args {
+                names_in_pat(a, mut out)
+            }
+        }
+        Tuple(t) => {
+            for a in t.elems {
+                names_in_pat(a, mut out)
+            }
+        }
+        Record(r) => {
+            for fp in r.fields {
+                names_in_pat(fp.pat, mut out)
+            }
+        }
+        _ because "other patterns hold no expressions" => ()
+    }
+}
+
+// fresh says whether e always makes a new value that nothing else holds
+// yet.
+fn fresh(e: Expr) -> Bool {
+    match e {
+        ListLit(_) => true
+        MapLit(_) => true
+        TupleLit(_) => true
+        Lambda(_) => true
+        Ok(_) => true
+        Err(_) => true
+        With(_) => true
+        IntLit(_) => true
+        DecLit(_) => true
+        StrLit(_) => true
+        BoolLit(_) => true
+        UnitLit(_) => true
+        Binary(_) => true
+        Call(c) => match c.callee {
+            Name(n) => if is_builtin(n.name) { not contains(alias_builtins, n.name) } else { true }
+            _ because "a call to a function value makes a new value" => true
+        }
+        _ because "other expressions may give a value held elsewhere" => false
+    }
+}
+
+// alias_builtins return a value that may also be held elsewhere.
+const alias_builtins = [
+    "fold",
+    "min",
+    "max",
+    "find",
+    "first",
+    "last",
+    "get",
+    "pop",
+    "remove_at",
+    "get_or",
+]
+
+fn mod_key(g: Gen, name: Str) -> Str {
+    g.f.module + "." + name
+}
+
+fn expr(mut g: Gen, e: Expr, want: Ty) -> Str {
+    match e {
+        IntLit(n) => {
+            match parse_int(n.text) {
+                ok(_) => ()
+                err(_) => fail(
+                    mut g,
+                    g.f.path + ":" + pos_str(n.pos) + ": number " + n.text + " is too big for Int",
+                )
+            }
+            "int64(" + n.text + ")"
+        }
+        DecLit(n) => dec_lit(mut g, n.text)
+        BoolLit(b) => if b.value { "true" } else { "false" }
+        UnitLit(_) => unit_v
+        StrLit(s) => str_lit(mut g, s)
+        Name(n) => name_expr(mut g, n.name)
+        ListLit(l) => match type_of(g, e, want) {
+            ListOf(el) => {
+                let et = gotype(mut g, el)
+                if len(l.elems) == 0 {
+                    return "rt.List[" + et + "]\{\}"
+                }
+                var jobs: List[Job] = []
+                for x in l.elems {
+                    push(mut jobs, Job.V(x, el))
+                }
+                let (parts, nv) = seq(mut g, jobs)
+                if nv {
+                    return never
+                }
+                "rt.ListOf[" + et + "](" + join(parts, ", ") + ")"
+            }
+            _ because "a list literal has a list type" => {
+                fail(mut g, g.f.path + ":" + pos_str(l.pos) + ": cannot tell the type of this list")
+                never
+            }
+        }
+        TupleLit(l) => {
+            let tt = type_of(g, e, want)
+            let elems = match tt {
+                TupleOf(es) => es
+                _ because "a tuple literal has a tuple type" => []
+            }
+            if len(elems) != len(l.elems) or not complete(tt) {
+                fail(
+                    mut g,
+                    g.f.path + ":" + pos_str(l.pos) + ": cannot tell the type of this tuple",
+                )
+                return never
+            }
+            var jobs: List[Job] = []
+            for (i, x) in enumerate(l.elems) {
+                push(mut jobs, Job.V(x, elems[i]))
+            }
+            let (parts, nv) = seq(mut g, jobs)
+            if nv {
+                return never
+            }
+            var fs: List[Str] = []
+            for (k, p) in enumerate(parts) {
+                push(mut fs, "F{k}: {p}")
+            }
+            gotype(mut g, tt) + "\{" + join(fs, ", ") + "\}"
+        }
+        MapLit(m) => {
+            let mt = type_of(g, e, want)
+            let (kt, vt) = match mt {
+                MapOf(k, v) => (k, v)
+                _ because "a map literal has a map type" => (Ty.Unknown, Ty.Unknown)
+            }
+            if is_unknown(kt) or not complete(mt) {
+                fail(mut g, g.f.path + ":" + pos_str(m.pos) + ": cannot tell the type of this map")
+                return never
+            }
+            if len(m.map_keys) == 0 {
+                return gotype(mut g, mt) + "\{\}"
+            }
+            var jobs: List[Job] = []
+            for i in 0..len(m.map_keys) {
+                push(mut jobs, Job.V(m.map_keys[i], kt))
+                push(mut jobs, Job.V(m.vals[i], vt))
+            }
+            let (parts, nv) = seq(mut g, jobs)
+            if nv {
+                return never
+            }
+            var ks: List[Str] = []
+            var vs: List[Str] = []
+            var i = 0
+            while i < len(parts) {
+                push(mut ks, parts[i])
+                push(mut vs, parts[i + 1])
+                i = i + 2
+            }
+            let ops = map_ops(mut g, mt)
+            let kg = gotype(mut g, kt)
+            let vg = gotype(mut g, vt)
+            "rt.MapOf(" + ops + ", []" + kg + "\{" + join(ks, ", ") + "\}, []" + vg + "\{" + join(
+                vs,
+                ", ",
+            ) + "\})"
+        }
+        Ok(w) => wrap(mut g, e, w.x, w.pos, want, true)
+        Err(w) => wrap(mut g, e, w.x, w.pos, want, false)
+        Call(c) => call(mut g, c, want)
+        Field(fe) => {
+            match variant_ref(mut g, fe, type_of(g, e, want)) {
+                Some((en, v)) => {
+                    let vt = variant(mut g, en, v.name)
+                    if len(v.payload) == 0 {
+                        return gotype(mut g, en) + "(" + vt + "\{\})"
+                    }
+                    var ps: List[Str] = []
+                    var fs: List[Str] = []
+                    for (k, p) in enumerate(v.payload) {
+                        let pg = gotype(mut g, p)
+                        push(mut ps, "a{k} {pg}")
+                        push(mut fs, "F{k}: a{k}")
+                    }
+                    let eg = gotype(mut g, en)
+                    return "func(_ int32, " + join(ps, ", ") + ") " + eg + " \{ return " + vt + "\{" + join(
+                        fs,
+                        ", ",
+                    ) + "\} \}"
+                }
+                None => ()
+            }
+            let x = expr(mut g, fe.x, Ty.Unknown)
+            if x == never {
+                return never
+            }
+            x + ".F_" + fe.name
+        }
+        Index(ix) => {
+            let xt = type_of(g, ix.x, Ty.Unknown)
+            let (is_map, kt) = match xt {
+                MapOf(k, _) => (true, k)
+                _ because "lists are indexed by Int" => (false, t_int)
+            }
+            let (parts, nv) = seq(mut g, [Job.E(ix.x, Ty.Unknown), Job.E(ix.index, kt)])
+            if nv {
+                return never
+            }
+            if is_map {
+                let ops = map_ops(mut g, xt)
+                let rk = repr_fn(mut g, kt)
+                let p = fpos(mut g, ix.pos)
+                return "rt.MapAt(" + parts[0] + ", " + parts[1] + ", " + ops + ", " + rk + ", " + p + ")"
+            }
+            let p = fpos(mut g, ix.pos)
+            "rt.Get(" + parts[0] + ", " + parts[1] + ", " + p + ")"
+        }
+        Unary(u) => {
+            let x = expr(mut g, u.x, want)
+            if x == never {
+                return never
+            }
+            if u.op == "not" {
+                return "!(" + x + ")"
+            }
+            if is_basic(type_of(g, u.x, want), "Dec") {
+                return "rt.NegD(" + x + ")"
+            }
+            let p = fpos(mut g, u.pos)
+            "rt.NegI(" + x + ", " + p + ")"
+        }
+        Binary(b) => binary(mut g, b, want)
+        If(i) => if_expr(mut g, i, want)
+        Block(b) => block_expr(mut g, b, want)
+        Match(m) => match_expr(mut g, m, want)
+        Lambda(l) => lambda(mut g, l, want)
+        Try(t) => try_expr(mut g, t)
+        With(w) => with_expr(mut g, e, w, want)
+    }
+}
+
+fn name_expr(mut g: Gen, name: Str) -> Str {
+    match lookup(g, name) {
+        Some(l) => {
+            return read_local(l)
+        }
+        None => ()
+    }
+    match get(g.c.mod_consts, mod_key(g, name)) {
+        Some(ck) => {
+            return const_ref(mut g, ck)
+        }
+        None => ()
+    }
+    match get(g.c.mod_fns, mod_key(g, name)) {
+        Some(k) => {
+            return get_or(get(g.fn_names, k), "")
+        }
+        None => ()
+    }
+    fail(mut g, "compile: unknown name " + name)
+    never
+}
+
+// wrap compiles ok(x) and err(x).
+fn wrap(mut g: Gen, e: Expr, x: Expr, at: Pos, want: Ty, is_ok: Bool) -> Str {
+    let rt = type_of(g, e, want)
+    let (ot, et) = match rt {
+        ResultOf(o, er) => (o, er)
+        _ because "ok and err make results" => (Ty.Unknown, Ty.Unknown)
+    }
+    if is_unknown(ot) or not complete(rt) {
+        fail(
+            mut g,
+            g.f.path + ":" + pos_str(at) + ": cannot tell the full type of this result; add a type annotation",
+        )
+        return never
+    }
+    let og = gotype(mut g, ot)
+    let generic = "[" + og + ", " + gotype(mut g, et) + "]"
+    if is_ok {
+        let v = val(mut g, x, ot)
+        if v == never {
+            return never
+        }
+        return "rt.OK" + generic + "(" + v + ")"
+    }
+    let v = val(mut g, x, et)
+    if v == never {
+        return never
+    }
+    "rt.Err" + generic + "(" + v + ")"
+}
+
+fn with_expr(mut g: Gen, e: Expr, w: EWith, want: Ty) -> Str {
+    let rt = type_of(g, e, want)
+    let n = named_of(rt)
+    let x = val(mut g, w.x, rt)
+    if x == never {
+        return never
+    }
+    let wv = new_tmp(mut g)
+    emit(mut g, wv + " := " + x)
+    for a in w.args {
+        let ft = match record_field(g.c.tt, n, a.name) {
+            Some(fld) => fld.ty
+            None => Ty.Unknown
+        }
+        let v = val(mut g, a.value, ft)
+        if v == never {
+            emit(mut g, "_ = " + wv)
+            return never
+        }
+        emit(mut g, wv + ".F_" + a.name + " = " + v)
+    }
+    wv
+}
+
+// variant_ref recognizes Enum.Variant. t is the type of the value it
+// makes, which gives the type arguments of a generic enum.
+fn variant_ref(mut g: Gen, e: EField, t: Ty) -> Option[(Ty, VariantTy)] {
+    let n = match e.x {
+        Name(nm) => nm
+        _ because "only Enum.Variant names a variant" => {
+            return Option.None
+        }
+    }
+    if is_some(lookup(g, n.name)) {
+        return Option.None
+    }
+    let en = match get(g.c.mod_types, mod_key(g, n.name)) {
+        Some(EnumOf(x)) => x
+        _ because "only an enum has variants" => {
+            return Option.None
+        }
+    }
+    var et = Ty.EnumOf(en)
+    if is_generic(g.c.tt, en) {
+        match t {
+            EnumOf(inst) => if inst.decl == en.decl {
+                et = t
+            } else {
+                fail(mut g, "compile: cannot tell the type of " + n.name + "." + e.name)
+                return Option.None
+            }
+            _ because "a generic variant needs its instance" => {
+                fail(mut g, "compile: cannot tell the type of " + n.name + "." + e.name)
+                return Option.None
+            }
+        }
+    }
+    match enum_variant(g.c.tt, named_of(et), e.name) {
+        Some(v) => Option.Some((et, v))
+        None => Option.None
+    }
+}
+
+fn str_lit(mut g: Gen, s: EStr) -> Str {
+    var jobs: List[Job] = []
+    for x in s.exprs {
+        push(mut jobs, Job.S(x))
+    }
+    let (vals, nv) = seq(mut g, jobs)
+    if nv {
+        return never
+    }
+    var parts: List[Str] = []
+    var k = 0
+    for p in s.parts {
+        if p.is_expr {
+            push(mut parts, vals[k])
+            k = k + 1
+        } else if p.text != "" {
+            push(mut parts, go_quote(p.text))
+        }
+    }
+    if len(parts) == 0 {
+        return "\"\""
+    }
+    if len(parts) == 1 and not starts_with(parts[0], "\"") {
+        return "(" + parts[0] + ")"
+    }
+    "(" + join(parts, " + ") + ")"
+}
+
+fn binary(mut g: Gen, b: EBinary, want: Ty) -> Str {
+    if b.op == "and" or b.op == "or" {
+        let x = expr(mut g, b.x, t_bool)
+        if x == never {
+            return never
+        }
+        let saved = g.f.buf
+        g.f.buf = []
+        g.f.ind = g.f.ind + 1
+        let y = expr(mut g, b.y, t_bool)
+        g.f.ind = g.f.ind - 1
+        let sub = g.f.buf
+        g.f.buf = saved
+        if len(sub) == 0 and y != never {
+            let op = if b.op == "or" { "||" } else { "&&" }
+            return "(" + x + " " + op + " " + y + ")"
+        }
+        let t = new_tmp(mut g)
+        emit(mut g, t + " := " + x)
+        if b.op == "and" {
+            emit(mut g, "if " + t + " \{")
+        } else {
+            emit(mut g, "if !" + t + " \{")
+        }
+        for line in sub {
+            push(mut g.f.buf, line)
+        }
+        if y != never {
+            emit(mut g, "\t" + t + " = " + y)
+        }
+        emit(mut g, "\}")
+        return t
+    }
+    let xt = raw(g, b.x)
+    let yt = raw(g, b.y)
+    let mt = merged(xt, yt)
+    let same_t = b.op == "==" or b.op == "!="
+    let xw = if same_t { mt } else { xt }
+    let yw = if same_t { mt } else { yt }
+    let (parts, nv) = seq(mut g, [Job.E(b.x, xw), Job.E(b.y, yw)])
+    if nv {
+        return never
+    }
+    let x = parts[0]
+    let y = parts[1]
+    let p = fpos(mut g, b.pos)
+    let rt = type_of(g, Expr.Binary(b), want)
+    let op = b.op
+    if op == "==" {
+        return eq_expr(mut g, mt, x, y)
+    }
+    if op == "!=" {
+        return "!" + eq_expr(mut g, mt, x, y)
+    }
+    if op == "<" or op == "<=" or op == ">" or op == ">=" {
+        return cmp_expr(mt, op, x, y)
+    }
+    if op == ".." {
+        return "rt.Range\{Lo: " + x + ", Hi: " + y + "\}"
+    }
+    match rt {
+        ListOf(el) => {
+            return "rt.Concat(" + x + ", " + y + ", " + sh_fn(mut g, el) + ")"
+        }
+        _ because "other results are numbers or text" => ()
+    }
+    if is_basic(rt, "Str") {
+        return "(" + x + " + " + y + ")"
+    }
+    if is_basic(xt, "Dec") {
+        if op == "+" {
+            return "rt.AddD(" + x + ", " + y + ")"
+        }
+        if op == "-" {
+            return "rt.SubD(" + x + ", " + y + ")"
+        }
+        if op == "*" {
+            return "rt.MulD(" + x + ", " + y + ")"
+        }
+        if op == "/" {
+            return "rt.QuoD(" + x + ", " + y + ", " + p + ")"
+        }
+    }
+    if op == "+" {
+        return "rt.AddI(" + x + ", " + y + ", " + p + ")"
+    }
+    if op == "-" {
+        return "rt.SubI(" + x + ", " + y + ", " + p + ")"
+    }
+    if op == "*" {
+        return "rt.MulI(" + x + ", " + y + ", " + p + ")"
+    }
+    if op == "%" {
+        return "rt.ModI(" + x + ", " + y + ", " + p + ")"
+    }
+    fail(mut g, "compile: unknown operator " + op)
+    never
+}
+
+// value_temp declares a temp for a value that branches assign, or gives
+// "" when the value is () or never comes.
+fn value_temp(mut g: Gen, t: Ty) -> Str {
+    if is_unknown(t) or is_never(t) or is_unit_ty(t) {
+        return ""
+    }
+    let tv = new_tmp(mut g)
+    let gt = gotype(mut g, t)
+    emit(mut g, "var " + tv + " " + gt)
+    tv
+}
+
+fn result_of(tv: Str, t: Ty) -> Str {
+    if tv != "" {
+        return tv
+    }
+    if is_never(t) {
+        return never
+    }
+    unit_v
+}
+
+// assign_to puts a branch value in tv, or writes it as a statement when tv
+// is empty.
+fn assign_to(mut g: Gen, tv: Str, v: Str) {
+    if v == never {
+        return
+    }
+    if tv == "" {
+        discard(mut g, v)
+        return
+    }
+    emit(mut g, tv + " = " + v)
+}
+
+// branch_type is the type of an if, block or match: never when it never
+// finishes, else its type filled from want.
+fn branch_type(g: Gen, e: Expr, want: Ty) -> Ty {
+    let r = raw(g, e)
+    if is_never(r) {
+        return r
+    }
+    type_of(g, e, want)
+}
+
+fn if_expr(mut g: Gen, e: EIf, want: Ty) -> Str {
+    let c = expr(mut g, e.cond, t_bool)
+    if c == never {
+        return never
+    }
+    let other = match e.else_part {
+        Some(x) => x
+        None => {
+            emit(mut g, "if " + c + " \{")
+            g.f.ind = g.f.ind + 1
+            block_stmts(mut g, e.then_block)
+            g.f.ind = g.f.ind - 1
+            emit(mut g, "\}")
+            return unit_v
+        }
+    }
+    let t = branch_type(g, Expr.If(e), want)
+    let tv = value_temp(mut g, t)
+    emit(mut g, "if " + c + " \{")
+    g.f.ind = g.f.ind + 1
+    let a = block_expr(mut g, e.then_block, t)
+    assign_to(mut g, tv, a)
+    g.f.ind = g.f.ind - 1
+    emit(mut g, "\} else \{")
+    g.f.ind = g.f.ind + 1
+    let b = expr(mut g, other, t)
+    assign_to(mut g, tv, b)
+    g.f.ind = g.f.ind - 1
+    emit(mut g, "\}")
+    result_of(tv, t)
+}
+
+fn block_expr(mut g: Gen, b: EBlock, want: Ty) -> Str {
+    if len(b.stmts) == 1 {
+        match b.stmts[0] {
+            ExprStmt(es) => {
+                return expr(mut g, es.x, want)
+            }
+            _ because "other statements need a block" => ()
+        }
+    }
+    let t = branch_type(g, Expr.Block(b), want)
+    let tv = value_temp(mut g, t)
+    emit(mut g, "\{")
+    g.f.ind = g.f.ind + 1
+    push_scope(mut g)
+    let (stmts, tail) = split_tail(b)
+    for s in stmts {
+        stmt(mut g, s)
+    }
+    match tail {
+        Some(x) => {
+            let v = expr(mut g, x, t)
+            assign_to(mut g, tv, v)
+        }
+        None => ()
+    }
+    pop_scope(mut g)
+    g.f.ind = g.f.ind - 1
+    emit(mut g, "\}")
+    result_of(tv, t)
+}
+
+// ---- patterns ----
+
+type Bind {
+    name: Str
+    x: Str
+    ty: Ty
+}
+
+fn join_conds(conds: List[Str]) -> Str {
+    if len(conds) == 0 {
+        return "true"
+    }
+    join(conds, " && ")
+}
+
+fn bind_all(mut g: Gen, binds: List[Bind]) {
+    for b in binds {
+        let l = define(mut g, b.name, b.ty, false)
+        emit(mut g, l.go_name + " := " + b.x)
+        emit(mut g, "_ = " + l.go_name)
+    }
+}
+
+// pattern turns a match pattern into conditions on x and the names it
+// binds.
+fn pattern(mut g: Gen, p: Pattern, x: Str, t: Ty, mut conds: List[Str], mut binds: List[Bind]) {
+    match p {
+        Wild(_) => ()
+        Bind(b) => push(mut binds, Bind(name: b.name, x: x, ty: t))
+        Lit(l) => {
+            let lit = expr(mut g, l.lit, t)
+            push(mut conds, eq_expr(mut g, t, x, lit))
+        }
+        Tuple(tp) => match t {
+            TupleOf(elems) => {
+                for (k, e) in enumerate(tp.elems) {
+                    pattern(mut g, e, "{x}.F{k}", elems[k], mut conds, mut binds)
+                }
+            }
+            _ because "a tuple pattern matches a tuple" => ()
+        }
+        Record(rp) => {
+            let n = named_of(t)
+            for fp in rp.fields {
+                let ft = match record_field(g.c.tt, n, fp.name) {
+                    Some(fld) => fld.ty
+                    None => Ty.Unknown
+                }
+                pattern(mut g, fp.pat, x + ".F_" + fp.name, ft, mut conds, mut binds)
+            }
+        }
+        Variant(vp) => match t {
+            ResultOf(o, er) => if vp.name == "ok" {
+                push(mut conds, x + ".Ok")
+                if len(vp.args) > 0 {
+                    pattern(mut g, vp.args[0], x + ".V", o, mut conds, mut binds)
+                }
+            } else {
+                push(mut conds, "!" + x + ".Ok")
+                if len(vp.args) > 0 {
+                    pattern(mut g, vp.args[0], x + ".E", er, mut conds, mut binds)
+                }
+            }
+            EnumOf(n) => {
+                let payload = match enum_variant(g.c.tt, n, vp.name) {
+                    Some(v) => v.payload
+                    None => []
+                }
+                let tg = tag(mut g, t)
+                push(mut conds, x + "." + tg + " == {variant_index(g, t, vp.name)}")
+                let vt = variant(mut g, t, vp.name)
+                for (k, a) in enumerate(vp.args) {
+                    pattern(mut g, a, x + ".(" + vt + ").F{k}", payload[k], mut conds, mut binds)
+                }
+            }
+            _ because "variants only match results and enums" => fail(
+                mut g,
+                "compile: cannot match " + vp.name + " against " + ty_str(t),
+            )
+        }
+    }
+}
+
+fn match_expr(mut g: Gen, m: EMatch, want: Ty) -> Str {
+    let st = type_of(g, m.x, Ty.Unknown)
+    let x = expr(mut g, m.x, st)
+    if x == never {
+        return never
+    }
+    let subj = new_tmp(mut g)
+    emit(mut g, subj + " := " + x)
+    let t = branch_type(g, Expr.Match(m), want)
+    let tv = value_temp(mut g, t)
+    for arm in m.arms {
+        if is_some(arm.guard) {
+            return guarded_match(mut g, m, subj, st, tv, t)
+        }
+    }
+    for (i, arm) in enumerate(m.arms) {
+        var conds: List[Str] = []
+        var binds: List[Bind] = []
+        pattern(mut g, arm.pat, subj, st, mut conds, mut binds)
+        if i == 0 {
+            emit(mut g, "if " + join_conds(conds) + " \{")
+        } else {
+            emit(mut g, "\} else if " + join_conds(conds) + " \{")
+        }
+        g.f.ind = g.f.ind + 1
+        push_scope(mut g)
+        bind_all(mut g, binds)
+        let v = expr(mut g, arm.body, t)
+        assign_to(mut g, tv, v)
+        pop_scope(mut g)
+        g.f.ind = g.f.ind - 1
+    }
+    emit(mut g, "\} else \{")
+    no_arm(mut g, m, subj, st)
+    emit(mut g, "\}")
+    result_of(tv, t)
+}
+
+fn no_arm(mut g: Gen, m: EMatch, subj: Str, st: Ty) {
+    let p = fpos(mut g, m.pos)
+    let r = repr_fn(mut g, st)
+    emit(mut g, "\trt.Fail(" + p + ", nil, \"no match arm fits %s\", " + r + "(" + subj + "))")
+}
+
+// guarded_match compiles a match with guards. An arm whose pattern fits
+// but whose guard is false falls through to the next arm, so each arm is
+// its own if, and a flag records whether one has run.
+fn guarded_match(mut g: Gen, m: EMatch, subj: Str, st: Ty, tv: Str, t: Ty) -> Str {
+    let done = new_tmp(mut g)
+    emit(mut g, done + " := false")
+    for arm in m.arms {
+        var conds: List[Str] = []
+        var binds: List[Bind] = []
+        pattern(mut g, arm.pat, subj, st, mut conds, mut binds)
+        emit(mut g, "if !" + done + " && " + join_conds(conds) + " \{")
+        g.f.ind = g.f.ind + 1
+        push_scope(mut g)
+        bind_all(mut g, binds)
+        match arm.guard {
+            Some(gx) => {
+                let gv = expr(mut g, gx, t_bool)
+                emit(mut g, "if " + gv + " \{")
+                g.f.ind = g.f.ind + 1
+            }
+            None => ()
+        }
+        emit(mut g, done + " = true")
+        let v = expr(mut g, arm.body, t)
+        assign_to(mut g, tv, v)
+        if is_some(arm.guard) {
+            g.f.ind = g.f.ind - 1
+            emit(mut g, "\}")
+        }
+        pop_scope(mut g)
+        g.f.ind = g.f.ind - 1
+        emit(mut g, "\}")
+    }
+    emit(mut g, "if !" + done + " \{")
+    no_arm(mut g, m, subj, st)
+    emit(mut g, "\}")
+    result_of(tv, t)
+}
+
+fn lambda(mut g: Gen, e: ELambda, want: Ty) -> Str {
+    let ft = fn_ty_of(type_of(g, Expr.Lambda(e), want))
+    share_captured(mut g, e)
+    let idx = add_fn(mut g, "anonymous fn", g.f.path, e.effects)
+    let ret = gotype(mut g, ft.ret)
+    var params = ["_cp int32"]
+    for (i, p) in enumerate(e.params) {
+        push(mut params, "v_" + p.name + " " + gotype(mut g, ft.params[i]))
+    }
+    let saved = enter_sub(mut g, g.f.ind + 2)
+    g.f.ret = ft.ret
+    for (i, p) in enumerate(e.params) {
+        let _ = define(mut g, p.name, ft.params[i], false)
+    }
+    write_body(mut g, e.body, ft.ret)
+    let b = leave_sub(mut g, saved)
+    let ind = tabs(g.f.ind)
+    "func(" + join(params, ", ") + ") " + ret + " \{\n" + ind + "\trt.Enter({idx}, _cp)\n" + ind + "\t_r := func() " + ret + " \{\n" + b + ind + "\t\}()\n" + ind + "\trt.Leave()\n" + ind + "\treturn _r\n" + ind + "\}"
+}
+
+fn try_expr(mut g: Gen, e: ETry) -> Str {
+    let x = expr(mut g, e.x, Ty.Unknown)
+    if x == never {
+        return never
+    }
+    let tv = new_tmp(mut g)
+    emit(mut g, tv + " := " + x)
+    let (fo, fe) = match g.f.ret {
+        ResultOf(o, er) => (o, er)
+        _ because "the checker only allows try in a function that returns a result" => (
+            Ty.Unknown,
+            Ty.Unknown,
+        )
+    }
+    emit(mut g, "if !" + tv + ".Ok \{")
+    g.f.ind = g.f.ind + 1
+    var err_v = tv + ".E"
+    match e.else_part {
+        Some(el) => match type_of(g, el, Ty.Unknown) {
+            FnOf(mf) => {
+                let fv = expr(mut g, el, Ty.FnOf(mf))
+                if fv != never {
+                    let p = fpos(mut g, e.pos)
+                    err_v = "(" + fv + ")(" + p + ", " + err_v + ")"
+                } else {
+                    err_v = never
+                }
+            }
+            _ because "a plain value replaces the error" => {
+                err_v = val(mut g, el, fe)
+            }
+        }
+        None => ()
+    }
+    if err_v != never {
+        let og = gotype(mut g, fo)
+        let eg = gotype(mut g, fe)
+        emit(mut g, "return rt.Err[" + og + ", " + eg + "](" + err_v + ")")
+    }
+    g.f.ind = g.f.ind - 1
+    emit(mut g, "\}")
+    tv + ".V"
+}
+
+// ---- calls ----
+
+fn call(mut g: Gen, e: ECall, want: Ty) -> Str {
+    match get(g.c.methods, e.id) {
+        Some(m) => {
+            return call(mut g, m, want)
+        }
+        None => ()
+    }
+    match e.callee {
+        Name(n) => if is_none(lookup(g, n.name)) {
+            match get(g.c.mod_fns, mod_key(g, n.name)) {
+                Some(k) => {
+                    return call_user(mut g, e, k)
+                }
+                None => ()
+            }
+            if is_builtin(n.name) {
+                return builtin(mut g, n.name, e, want)
+            }
+            match get(g.c.mod_types, mod_key(g, n.name)) {
+                Some(RecordOf(r)) => {
+                    var rt = Ty.RecordOf(r)
+                    if is_generic(g.c.tt, r) {
+                        rt = type_of(g, Expr.Call(e), want)
+                    }
+                    return construct(mut g, e, rt)
+                }
+                _ because "other names are not records" => ()
+            }
+        }
+        _ because "other callees are values" => ()
+    }
+    match e.callee {
+        Field(fe) => match variant_ref(mut g, fe, type_of(g, Expr.Call(e), want)) {
+            Some((en, v)) => {
+                var jobs: List[Job] = []
+                for (i, a) in enumerate(e.args) {
+                    push(mut jobs, Job.V(a.value, v.payload[i]))
+                }
+                let (parts, nv) = seq(mut g, jobs)
+                if nv {
+                    return never
+                }
+                var fs: List[Str] = []
+                for (k, p) in enumerate(parts) {
+                    push(mut fs, "F{k}: {p}")
+                }
+                let eg = gotype(mut g, en)
+                return eg + "(" + variant(mut g, en, v.name) + "\{" + join(fs, ", ") + "\})"
+            }
+            None => ()
+        }
+        _ because "other callees are values" => ()
+    }
+    let ft = fn_ty_of(type_of(g, e.callee, Ty.Unknown))
+    var jobs = [Job.E(e.callee, Ty.FnOf(ft))]
+    for (i, a) in enumerate(e.args) {
+        push(mut jobs, arg_job(a.value, ft.params[i], false))
+    }
+    let (parts, nv) = seq(mut g, jobs)
+    if nv {
+        return never
+    }
+    var args = [fpos(mut g, e.pos)]
+    for i in 1..len(parts) {
+        push(mut args, parts[i])
+    }
+    "(" + parts[0] + ")(" + join(args, ", ") + ")"
+}
+
+fn call_user(mut g: Gen, e: ECall, k: Str) -> Str {
+    let fi = fn_info_of(g, k)
+    let d = fi.decl
+    var name = get_or(get(g.fn_names, k), "")
+    var ft = fi.ty
+    if len(fi.type_params) > 0 {
+        var targs: List[Ty] = []
+        for a in get_or(get(g.c.type_args, e.id), []) {
+            push(mut targs, inst_ty(g, a))
+        }
+        let (iname, sub) = instance(mut g, k, targs)
+        name = iname
+        ft = fn_ty_of(subst(Ty.FnOf(fi.ty), sub))
+    }
+    var idx: List[Int] = []
+    var reordered = false
+    var any_mut = false
+    for (k2, a) in enumerate(e.args) {
+        var at = k2
+        if a.name != "" {
+            for (i, p) in enumerate(d.params) {
+                if p.name == a.name {
+                    at = i
+                }
+            }
+        }
+        push(mut idx, at)
+        if at != k2 {
+            reordered = true
+        }
+        if a.is_mut {
+            any_mut = true
+        }
+    }
+    var jobs: List[Job] = []
+    for (k2, a) in enumerate(e.args) {
+        if a.is_mut {
+            push(mut jobs, Job.L(a.value))
+        } else {
+            push(mut jobs, arg_job(a.value, ft.params[idx[k2]], any_mut))
+        }
+    }
+    let (parts, nv) = seq(mut g, jobs)
+    if nv {
+        return never
+    }
+    var args = fill(len(d.params), "")
+    for (k2, s0) in enumerate(parts) {
+        var s = s0
+        if reordered and not e.args[k2].is_mut {
+            s = spill(mut g, s)
+        }
+        args[idx[k2]] = s
+    }
+    var all_args = [fpos(mut g, e.pos)]
+    for a in args {
+        push(mut all_args, a)
+    }
+    name + "(" + join(all_args, ", ") + ")"
+}
+
+fn construct(mut g: Gen, e: ECall, rt: Ty) -> Str {
+    let n = named_of(rt)
+    var jobs: List[Job] = []
+    for a in e.args {
+        let ft = match record_field(g.c.tt, n, a.name) {
+            Some(fld) => fld.ty
+            None => Ty.Unknown
+        }
+        push(mut jobs, Job.V(a.value, ft))
+    }
+    let (parts, nv) = seq(mut g, jobs)
+    if nv {
+        return never
+    }
+    var fs: List[Str] = []
+    for (i, a) in enumerate(e.args) {
+        push(mut fs, "F_" + a.name + ": " + parts[i])
+    }
+    gotype(mut g, rt) + "\{" + join(fs, ", ") + "\}"
+}

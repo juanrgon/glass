@@ -1,0 +1,798 @@
+// The code generator turns a checked Glass program into Go source.
+
+use ast.{Pos, Effect, Expr, EBlock, Stmt, DExample, expr_pos, expr_id}
+use types.{Ty, FnTy, t_bool, ty_str, subst, is_never, is_unknown, complete, merged}
+use program.{sorted_modules, module_of}
+use checker.{Checker, FnInfo}
+use format.{format_expr}
+use text.{go_quote}
+use gen_types.{gotype, repr_fn, is_unit_ty, arg_keys}
+use gen_expr.{stmt, expr, val, discard, pattern, bind_all, join_conds, Bind}
+
+// never marks an expression that does not finish, like return or panic.
+// Code after it is never reached, so it has no Go value.
+const never = "<never>"
+
+const unit_v = "rt.Unit\{\}"
+
+// max_instances stops generic code that would need endless versions, like
+// a function that calls itself with List[T] in place of T.
+const max_instances = 2000
+
+// Local is a variable of the function being written. ptr is set for a mut
+// parameter: go_name is a pointer to the caller's variable.
+type Local {
+    go_name: Str
+    ty: Ty
+    ptr: Bool
+}
+
+// FnState is the function, lambda or example being written. buf holds the
+// Go lines so far. subst gives the type arguments of the generic function
+// instance being written; every checked type passes through it. loops
+// holds the Go labels of the loops around the current statement,
+// innermost last.
+type FnState {
+    module: Str
+    path: Str
+    buf: List[Str]
+    ind: Int
+    scopes: List[Map[Str, Local]]
+    ret: Ty
+    subst: Map[Int, Ty]
+    loops: List[Str]
+}
+
+// Pending is a generic function instance waiting to be written.
+type Pending {
+    fn_key: Str
+    name: Str
+    subst: Map[Int, Ty]
+}
+
+// Gen holds the generator's state. Functions are known by their checker
+// key, "module.name". problem is the first problem found, or "".
+type Gen {
+    c: Checker
+    tests: Bool
+    max_steps: Int
+    type_ids: Map[Str, Int]
+    declared: Map[Str, Bool]
+    types: List[Str]
+    helpers: List[Str]
+    funcs: List[Str]
+    consts: List[Str]
+    positions: List[Str]
+    pos_idx: Map[Str, Int]
+    fn_infos: List[Str]
+    fn_names: Map[Str, Str]
+    fn_idx: Map[Str, Int]
+    decs: Map[Str, Str]
+    const_names: Map[Str, Str]
+    tmp_n: Int
+    instances: Map[Str, Str]
+    pending: List[Pending]
+    pending_at: Int
+    need_http: Bool
+    problem: Str
+    f: FnState
+}
+
+// GenOut is the Go source of a program, and whether it uses the network.
+type GenOut {
+    src: Str
+    need_http: Bool
+}
+
+fn new_fn(c: Checker, module: Str, ind: Int, sub: Map[Int, Ty]) -> FnState {
+    let path = if module == "" { "" } else { module_of(c.prog, module).path }
+    FnState(
+        module: module,
+        path: path,
+        buf: [],
+        ind: ind,
+        scopes: [[:]],
+        ret: Ty.Unknown,
+        subst: sub,
+        loops: [],
+    )
+}
+
+fn no_subst() -> Map[Int, Ty] {
+    [:]
+}
+
+// generate gives the Go source for a checked program. With tests set, the
+// program runs the examples in the entry file instead of main.
+fn generate(c: Checker, tests: Bool, max_steps: Int) -> GenOut or Str {
+    var g = Gen(
+        c: c,
+        tests: tests,
+        max_steps: max_steps,
+        type_ids: [:],
+        declared: [:],
+        types: [],
+        helpers: [],
+        funcs: [],
+        consts: [],
+        positions: [],
+        pos_idx: [:],
+        fn_infos: [],
+        fn_names: [:],
+        fn_idx: [:],
+        decs: [:],
+        const_names: [:],
+        tmp_n: 0,
+        instances: [:],
+        pending: [],
+        pending_at: 0,
+        need_http: false,
+        problem: "",
+        f: new_fn(c, "", 0, no_subst()),
+    )
+    let src = program(mut g)
+    if g.problem != "" {
+        return err(g.problem)
+    }
+    ok(GenOut(src: src, need_http: g.need_http))
+}
+
+fn fail(mut g: Gen, msg: Str) {
+    if g.problem == "" {
+        g.problem = msg
+    }
+}
+
+// ---- output helpers ----
+
+fn tabs(n: Int) -> Str {
+    repeat("\t", n)
+}
+
+// emit writes one line of Go at the current indent.
+fn emit(mut g: Gen, line: Str) {
+    push(mut g.f.buf, tabs(g.f.ind) + line + "\n")
+}
+
+// write adds text to the current function as it is.
+fn write(mut g: Gen, s: Str) {
+    if s != "" {
+        push(mut g.f.buf, s)
+    }
+}
+
+fn new_tmp(mut g: Gen) -> Str {
+    g.tmp_n = g.tmp_n + 1
+    "_t{g.tmp_n}"
+}
+
+fn push_scope(mut g: Gen) {
+    push(mut g.f.scopes, [:])
+}
+
+fn pop_scope(mut g: Gen) {
+    let _ = pop(mut g.f.scopes)
+}
+
+fn define(mut g: Gen, name: Str, t: Ty, ptr: Bool) -> Local {
+    let l = Local(go_name: "v_" + name, ty: t, ptr: ptr)
+    let last = len(g.f.scopes) - 1
+    g.f.scopes[last][name] = l
+    l
+}
+
+fn lookup(g: Gen, name: Str) -> Option[Local] {
+    var i = len(g.f.scopes) - 1
+    while i >= 0 {
+        match get(g.f.scopes[i], name) {
+            Some(l) => {
+                return Option.Some(l)
+            }
+            None => ()
+        }
+        i = i - 1
+    }
+    Option.None
+}
+
+fn must_lookup(g: Gen, name: Str) -> Local {
+    match lookup(g, name) {
+        Some(l) => l
+        None => panic("compile: unknown local " + name)
+    }
+}
+
+// read_local is a Go expression for the local's current value.
+fn read_local(l: Local) -> Str {
+    if l.ptr {
+        "(*" + l.go_name + ")"
+    } else {
+        l.go_name
+    }
+}
+
+// addr_local is a Go pointer to the local.
+fn addr_local(l: Local) -> Str {
+    if l.ptr {
+        l.go_name
+    } else {
+        "&" + l.go_name
+    }
+}
+
+// enter_sub starts a nested Go function that can see the current locals.
+// It gives back the state to restore with leave_sub.
+fn enter_sub(mut g: Gen, ind: Int) -> FnState {
+    let saved = g.f
+    var scopes = saved.scopes
+    push(mut scopes, [:])
+    g.f = FnState(
+        module: saved.module,
+        path: saved.path,
+        buf: [],
+        ind: ind,
+        scopes: scopes,
+        ret: saved.ret,
+        subst: saved.subst,
+        loops: [],
+    )
+    saved
+}
+
+// leave_sub ends a nested function and gives back the code it wrote.
+fn leave_sub(mut g: Gen, saved: FnState) -> Str {
+    let out = join(g.f.buf, "")
+    g.f = saved
+    out
+}
+
+// ---- types of expressions ----
+
+// inst_ty fills in the type arguments of the current instance.
+fn inst_ty(g: Gen, t: Ty) -> Ty {
+    subst(t, g.f.subst)
+}
+
+// raw is the checked type of e, with type arguments filled in.
+fn raw(g: Gen, e: Expr) -> Ty {
+    match get(g.c.types, expr_id(e)) {
+        Some(t) => subst(t, g.f.subst)
+        None => Ty.Unknown
+    }
+}
+
+// type_of is the checked type of e, filling unknown parts from want.
+fn type_of(g: Gen, e: Expr, want: Ty) -> Ty {
+    let t = raw(g, e)
+    if is_unknown(want) {
+        return t
+    }
+    if is_never(t) {
+        return want
+    }
+    if not complete(t) {
+        return merged(t, want)
+    }
+    t
+}
+
+// ---- tables ----
+
+// gpos is the index of a source position in the positions table.
+fn gpos(mut g: Gen, file: Str, p: Pos) -> Str {
+    let k = "{file}:{p.line}:{p.col}"
+    match get(g.pos_idx, k) {
+        Some(n) => {
+            return "{n}"
+        }
+        None => ()
+    }
+    let n = len(g.positions)
+    g.pos_idx[k] = n
+    push(mut g.positions, "\{" + go_quote(file) + ", {p.line}, {p.col}\}")
+    "{n}"
+}
+
+// fpos is gpos in the file being written.
+fn fpos(mut g: Gen, p: Pos) -> Str {
+    let file = g.f.path
+    gpos(mut g, file, p)
+}
+
+// add_fn adds an entry to the function table and gives its index.
+fn add_fn(mut g: Gen, name: Str, file: Str, effects: List[Effect]) -> Int {
+    var effs: List[Str] = []
+    for u in effects {
+        push(mut effs, "\{" + go_quote(u.name) + ", " + go_quote(u.arg) + "\}")
+    }
+    var used = "nil"
+    if len(effs) > 0 {
+        used = "[]rt.Effect\{" + join(effs, ", ") + "\}"
+    }
+    push(mut g.fn_infos, "\{" + go_quote(name) + ", " + go_quote(file) + ", " + used + "\}")
+    len(g.fn_infos) - 1
+}
+
+fn dec_lit(mut g: Gen, text: Str) -> Str {
+    match get(g.decs, text) {
+        Some(n) => {
+            return n
+        }
+        None => ()
+    }
+    let n = "_dec{len(g.decs)}"
+    g.decs[text] = n
+    push(mut g.consts, "var " + n + " = rt.DecLit(" + go_quote(text) + ")\n")
+    n
+}
+
+fn fn_info_of(g: Gen, k: Str) -> FnInfo {
+    match get(g.c.fns, k) {
+        Some(fi) => fi
+        None => panic("compile: unknown function " + k)
+    }
+}
+
+// own_fn is the key of the function named name declared in module m, if
+// that is the one visible there.
+fn own_fn(g: Gen, m: Str, name: Str, start: Pos) -> Option[Str] {
+    match get(g.c.mod_fns, m + "." + name) {
+        Some(k) => {
+            let fi = fn_info_of(g, k)
+            if fi.module == m and fi.decl.span.start == start {
+                Option.Some(k)
+            } else {
+                Option.None
+            }
+        }
+        None => Option.None
+    }
+}
+
+// instance gives the Go name of a generic function for some type
+// arguments, queueing it to be written if it is new.
+fn instance(mut g: Gen, k: Str, args: List[Ty]) -> (Str, Map[Int, Ty]) {
+    let fi = fn_info_of(g, k)
+    var sub: Map[Int, Ty] = [:]
+    for (i, tv) in enumerate(fi.type_params) {
+        sub[tv.id] = args[i]
+    }
+    let ik = "{get_or(get(g.fn_idx, k), 0)}" + arg_keys(args)
+    match get(g.instances, ik) {
+        Some(name) => {
+            return (name, sub)
+        }
+        None => ()
+    }
+    let module_path = module_of(g.c.prog, fi.module).path
+    if len(g.instances) >= max_instances {
+        fail(
+            mut g,
+            "{module_path}: {fi.decl.name} needs more than {max_instances} versions for different types; it may call itself with an ever bigger type",
+        )
+        return ("f_too_many", sub)
+    }
+    let name = get_or(get(g.fn_names, k), "") + "_{len(g.instances)}"
+    g.instances[ik] = name
+    push(mut g.pending, Pending(fn_key: k, name: name, subst: sub))
+    (name, sub)
+}
+
+// drain writes queued generic instances until none are left.
+fn drain(mut g: Gen) {
+    while g.pending_at < len(g.pending) {
+        let p = g.pending[g.pending_at]
+        g.pending_at = g.pending_at + 1
+        fn_decl(mut g, p.fn_key, p.name, p.subst)
+    }
+}
+
+fn program(mut g: Gen) -> Str {
+    var fns: List[Str] = []
+    for m in sorted_modules(g.c.prog) {
+        let mo = module_of(g.c.prog, m)
+        for d in mo.file.decls {
+            match d {
+                Func(fd) => match own_fn(g, m, fd.name, fd.span.start) {
+                    Some(k) => {
+                        let idx = add_fn(mut g, fd.name, mo.path, fd.effects)
+                        g.fn_idx[k] = idx
+                        g.fn_names[k] = "f{idx}_{fd.name}"
+                        push(mut fns, k)
+                    }
+                    None => ()
+                }
+                _ because "only functions go in the function table" => ()
+            }
+        }
+    }
+    for k in fns {
+        if len(fn_info_of(g, k).type_params) == 0 {
+            let name = get_or(get(g.fn_names, k), "")
+            fn_decl(mut g, k, name, no_subst())
+        }
+    }
+
+    let entry = module_of(g.c.prog, g.c.prog.entry)
+    var main_src = ""
+    if g.tests {
+        var exs: List[Str] = []
+        var n = 0
+        for d in entry.file.decls {
+            match d {
+                Example(ex) => {
+                    let name = "ex{n}"
+                    n = n + 1
+                    example_decl(mut g, g.c.prog.entry, ex, name)
+                    let p = gpos(mut g, entry.path, ex.span.start)
+                    push(
+                        mut exs,
+                        "\t\t\{Name: " + go_quote(ex.name) + ", Pos: " + p + ", Run: " + name + "\},\n",
+                    )
+                }
+                _ because "only examples are run as tests" => ()
+            }
+        }
+        main_src = "func main() \{\n\trt.Init(positions, fns)\n\trt.RunExamples(" + go_quote(
+            entry.path,
+        ) + ", {g.max_steps}, []rt.Example\{\n" + join(exs, "") + "\t\})\n\}\n"
+    } else {
+        match own_main(g) {
+            Some(k) => {
+                main_src = main_fn(mut g, k)
+            }
+            None => fail(mut g, entry.path + " has no fn main()")
+        }
+    }
+    drain(mut g)
+
+    var sb = [
+        "// Code generated by glass. DO NOT EDIT.\n\npackage main\n\nimport (\n\t\"os\"\n\n\t\"glassprog/rt\"\n)\n\nvar _ = os.Exit\n\n",
+    ]
+    push(mut sb, "var positions = []rt.Pos\{\n")
+    for p in g.positions {
+        push(mut sb, "\t" + p + ",\n")
+    }
+    push(mut sb, "\}\n\nvar fns = []rt.FnInfo\{\n")
+    for f in g.fn_infos {
+        push(mut sb, "\t" + f + ",\n")
+    }
+    push(mut sb, "\}\n\n")
+    push(mut sb, join(g.consts, ""))
+    push(mut sb, "\n")
+    push(mut sb, join(g.types, ""))
+    push(mut sb, join(g.helpers, ""))
+    push(mut sb, join(g.funcs, ""))
+    push(mut sb, main_src)
+    join(sb, "")
+}
+
+fn own_main(g: Gen) -> Option[Str] {
+    let entry = g.c.prog.entry
+    match get(g.c.mod_fns, entry + ".main") {
+        Some(k) => if fn_info_of(g, k).module == entry { Option.Some(k) } else { Option.None }
+        None => Option.None
+    }
+}
+
+// main_fn writes Go's main for a program. The checker allows main to take
+// the arguments as a List[Str] and to return an exit code as an Int,
+// either one maybe with an error.
+fn main_fn(mut g: Gen, k: Str) -> Str {
+    let info = fn_info_of(g, k)
+    let entry = module_of(g.c.prog, g.c.prog.entry)
+    let p = gpos(mut g, entry.path, info.decl.span.start)
+    let args = if len(info.decl.params) == 1 { ", rt.ListOf[string](os.Args[1:]...)" } else { "" }
+    let call = get_or(get(g.fn_names, k), "") + "(" + p + args + ")"
+    var out: List[Str] = []
+    var ret = info.ty.ret
+    var value = "r"
+    match info.ty.ret {
+        ResultOf(o, e) => {
+            push(
+                mut out,
+                "\t\tif !r.Ok \{\n\t\t\treturn \"main returned an error: \" + " + repr_fn(mut g, e) + "(r.E), 1\n\t\t\}\n",
+            )
+            ret = o
+            value = "r.V"
+        }
+        _ because "a plain result needs no check" => ()
+    }
+    if is_unit_ty(ret) {
+        push(mut out, "\t\t_ = r\n\t\treturn \"\", 0\n")
+    } else {
+        push(mut out, "\t\treturn \"\", rt.ExitCode(" + value + ", " + p + ")\n")
+    }
+    "func main() \{\n\trt.Init(positions, fns)\n\tos.Exit(rt.RunMain(" + go_quote(entry.path) + ", func() (string, int) \{\n\t\tr := " + call + "\n" + join(
+        out,
+        "",
+    ) + "\t\}))\n\}\n"
+}
+
+// ---- declarations ----
+
+fn fn_ty_of(t: Ty) -> FnTy {
+    match t {
+        FnOf(f) => f
+        _ because "callers pass a function type" => panic(
+            "compile: expected a function type, got " + ty_str(t),
+        )
+    }
+}
+
+// fn_decl writes one function. A generic function is written once per set
+// of type arguments; sub gives them.
+fn fn_decl(mut g: Gen, k: Str, name: Str, sub: Map[Int, Ty]) {
+    let fi = fn_info_of(g, k)
+    let d = fi.decl
+    let ft = fn_ty_of(subst(Ty.FnOf(fi.ty), sub))
+    let ret = gotype(mut g, ft.ret)
+    var params: List[Str] = []
+    var names: List[Str] = []
+    for (i, p) in enumerate(d.params) {
+        var t = gotype(mut g, ft.params[i])
+        if p.is_mut {
+            t = "*" + t
+        }
+        push(mut params, "v_" + p.name + " " + t)
+        push(mut names, "v_" + p.name)
+    }
+    let rest = slice(name, 1, len(name))
+
+    // The wrapper enters the call frame and checks the contracts. The body
+    // is its own function so return can be used freely inside it.
+    let saved = g.f
+    g.f = new_fn(g.c, fi.module, 1, sub)
+    for (i, p) in enumerate(d.params) {
+        let _ = define(mut g, p.name, ft.params[i], p.is_mut)
+    }
+    var head = ["_cp int32"]
+    for p in params {
+        push(mut head, p)
+    }
+    write(mut g, "func " + name + "(" + join(head, ", ") + ") " + ret + " \{\n")
+    emit(mut g, "rt.Enter({get_or(get(g.fn_idx, k), 0)}, _cp)")
+    for n in d.needs_list {
+        contract(mut g, n, "", "%s was called with a broken needs condition: %s", d.name)
+    }
+    emit(mut g, "_r := fb" + rest + "(" + join(names, ", ") + ")")
+    if len(d.gives_list) > 0 {
+        push_scope(mut g)
+        let _ = define(mut g, "result", ft.ret, false)
+        emit(mut g, "v_result := _r")
+        emit(mut g, "_ = v_result")
+        for gv in d.gives_list {
+            push_scope(mut g)
+            var has_pat = false
+            match gv.pat {
+                Some(pt) => {
+                    has_pat = true
+                    var conds: List[Str] = []
+                    var binds: List[Bind] = []
+                    pattern(mut g, pt, "_r", ft.ret, mut conds, mut binds)
+                    emit(mut g, "if " + join_conds(conds) + " \{")
+                    g.f.ind = g.f.ind + 1
+                    bind_all(mut g, binds)
+                }
+                None => ()
+            }
+            let detail = "[]string\{\"result is \" + " + repr_fn(mut g, ft.ret) + "(_r)\}"
+            contract(mut g, gv.cond, detail, "%s broke its gives promise: %s", d.name)
+            if has_pat {
+                g.f.ind = g.f.ind - 1
+                emit(mut g, "\}")
+            }
+            pop_scope(mut g)
+        }
+        pop_scope(mut g)
+    }
+    emit(mut g, "rt.Leave()")
+    emit(mut g, "return _r")
+    write(mut g, "\}\n\n")
+
+    write(mut g, "func fb" + rest + "(" + join(params, ", ") + ") " + ret + " \{\n")
+    let w = g.f.buf
+    g.f = new_fn(g.c, fi.module, 1, sub)
+    g.f.buf = w
+    g.f.ret = ft.ret
+    for (i, p) in enumerate(d.params) {
+        let _ = define(mut g, p.name, ft.params[i], p.is_mut)
+    }
+    write_body(mut g, d.body, ft.ret)
+    write(mut g, "\}\n\n")
+    push(mut g.funcs, join(g.f.buf, ""))
+    g.f = saved
+}
+
+// split_tail takes off a block's last statement when it is an expression,
+// which gives the block's value.
+fn split_tail(b: EBlock) -> (List[Stmt], Option[Expr]) {
+    let n = len(b.stmts)
+    if n > 0 {
+        match b.stmts[n - 1] {
+            ExprStmt(es) => {
+                return (slice(b.stmts, 0, n - 1), Option.Some(es.x))
+            }
+            _ because "other statements give no value" => ()
+        }
+    }
+    (b.stmts, Option.None)
+}
+
+// write_body writes a function body that returns its value.
+fn write_body(mut g: Gen, b: EBlock, ret: Ty) {
+    let (stmts, tail) = split_tail(b)
+    for s in stmts {
+        stmt(mut g, s)
+    }
+    let is_unit = is_unit_ty(ret)
+    match tail {
+        None => if is_unit { emit(mut g, "return rt.Unit\{\}") } else { emit(
+            mut g,
+            "panic(\"unreachable\")",
+        ) }
+        Some(x) => if is_unit {
+            let v = expr(mut g, x, ret)
+            if v != never {
+                discard(mut g, v)
+                emit(mut g, "return rt.Unit\{\}")
+            } else {
+                emit(mut g, "panic(\"unreachable\")")
+            }
+        } else {
+            let v = val(mut g, x, ret)
+            if v != never {
+                emit(mut g, "return " + v)
+            } else {
+                emit(mut g, "panic(\"unreachable\")")
+            }
+        }
+    }
+}
+
+// contract checks a needs or gives condition and stops with a message
+// that shows the values involved. detail is "" or Go code for more lines
+// to show first.
+fn contract(mut g: Gen, cond: Expr, detail: Str, msg: Str, fname: Str) {
+    let c = expr(mut g, cond, t_bool)
+    if c == never {
+        return
+    }
+    emit(mut g, "if !(" + c + ") \{")
+    g.f.ind = g.f.ind + 1
+    let exp = explain(mut g, cond)
+    let d = if detail == "" { exp } else { "append(" + detail + ", " + exp + "...)" }
+    let p = fpos(mut g, expr_pos(cond))
+    emit(
+        mut g,
+        "rt.Fail(" + p + ", " + d + ", " + go_quote(msg) + ", " + go_quote(fname) + ", " + go_quote(
+            format_expr(cond),
+        ) + ")",
+    )
+    g.f.ind = g.f.ind - 1
+    emit(mut g, "\}")
+}
+
+// const_ref is a Go expression that reads a constant. Each constant is
+// worked out the first time it is read, inside running code, so a failure
+// like a division by zero is reported like any other.
+fn const_ref(mut g: Gen, ck: Str) -> Str {
+    match get(g.const_names, ck) {
+        Some(n) => {
+            return n + "()"
+        }
+        None => ()
+    }
+    let ci = match get(g.c.consts, ck) {
+        Some(x) => x
+        None => panic("compile: unknown constant " + ck)
+    }
+    let name = "k{len(g.const_names)}_{ci.decl.name}"
+    g.const_names[ck] = name
+    let gt = gotype(mut g, ci.ty)
+    let saved = g.f
+    g.f = new_fn(g.c, ci.module, 1, no_subst())
+    write(mut g, "var {name}_v {gt}\nvar {name}_ok bool\n\n")
+    write(
+        mut g,
+        "func {name}() {gt} \{\n\tif !{name}_ok \{\n\t\t{name}_v = {name}_init()\n\t\t{name}_ok = true\n\t\}\n\treturn {name}_v\n\}\n\n",
+    )
+    write(mut g, "func {name}_init() {gt} \{\n")
+    let v = val(mut g, ci.decl.value, ci.ty)
+    emit(mut g, "return " + v)
+    write(mut g, "\}\n\n")
+    push(mut g.funcs, join(g.f.buf, ""))
+    g.f = saved
+    name + "()"
+}
+
+fn example_decl(mut g: Gen, module: Str, ex: DExample, name: Str) {
+    let saved = g.f
+    g.f = new_fn(g.c, module, 1, no_subst())
+    write(mut g, "func " + name + "() \{\n")
+    for s in ex.body.stmts {
+        stmt(mut g, s)
+    }
+    write(mut g, "\}\n\n")
+    push(mut g.funcs, join(g.f.buf, ""))
+    g.f = saved
+}
+
+// explain is a Go expression listing "x is value" for the parts of a
+// failed condition.
+fn explain(mut g: Gen, e: Expr) -> Str {
+    let saved = enter_sub(mut g, g.f.ind + 1)
+    walk_explain(mut g, e, Ty.Unknown)
+    let b = leave_sub(mut g, saved)
+    let ind = g.f.ind
+    "func() []string \{\n" + tabs(ind + 1) + "var _o []string\n" + b + tabs(ind + 1) + "return _o\n" + tabs(
+        ind,
+    ) + "\}()"
+}
+
+fn walk_explain(mut g: Gen, e: Expr, want: Ty) {
+    match e {
+        Binary(b) => if b.op == "and" {
+            let saved = enter_sub(mut g, g.f.ind + 1)
+            let x = expr(mut g, b.x, t_bool)
+            let cond = closure_end(mut g, saved, "bool", x)
+            emit(mut g, "if !rt.TryBool(" + cond + ") \{")
+            g.f.ind = g.f.ind + 1
+            walk_explain(mut g, b.x, t_bool)
+            g.f.ind = g.f.ind - 1
+            emit(mut g, "\} else \{")
+            g.f.ind = g.f.ind + 1
+            walk_explain(mut g, b.y, t_bool)
+            g.f.ind = g.f.ind - 1
+            emit(mut g, "\}")
+        } else if b.op == "or" {
+            walk_explain(mut g, b.x, t_bool)
+            walk_explain(mut g, b.y, t_bool)
+        } else {
+            let mt = merged(raw(g, b.x), raw(g, b.y))
+            show(mut g, b.x, mt)
+            show(mut g, b.y, mt)
+        }
+        Unary(u) => walk_explain(mut g, u.x, Ty.Unknown)
+        _ because "other expressions show their value" => show(mut g, e, want)
+    }
+}
+
+fn show(mut g: Gen, x: Expr, want: Ty) {
+    match x {
+        IntLit(_) => {
+            return
+        }
+        DecLit(_) => {
+            return
+        }
+        StrLit(_) => {
+            return
+        }
+        BoolLit(_) => {
+            return
+        }
+        UnitLit(_) => {
+            return
+        }
+        _ because "other expressions have a value worth showing" => ()
+    }
+    let t = type_of(g, x, want)
+    let saved = enter_sub(mut g, g.f.ind + 1)
+    let v0 = expr(mut g, x, t)
+    let v = if v0 == never { never } else { repr_fn(mut g, t) + "(" + v0 + ")" }
+    let fv = closure_end(mut g, saved, "string", v)
+    emit(mut g, "rt.Show(&_o, " + go_quote(format_expr(x)) + ", " + fv + ")")
+}
+
+// closure_end finishes a Go func literal begun with enter_sub, returning
+// the value v.
+fn closure_end(mut g: Gen, saved: FnState, ret: Str, v: Str) -> Str {
+    if v == never {
+        emit(mut g, "panic(\"unreachable\")")
+    } else {
+        emit(mut g, "return " + v)
+    }
+    let b = leave_sub(mut g, saved)
+    "func() " + ret + " \{\n" + b + tabs(g.f.ind) + "\}"
+}
