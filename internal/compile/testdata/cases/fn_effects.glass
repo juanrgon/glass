@@ -27,8 +27,35 @@ fn twice(f: Fn(Int) -> Int, n: Int) -> Int {
     f(f(n))
 }
 
-fn main()
+fn make_logger(prefix: Str) -> Fn(Str) -> () uses console {
+    fn(s: Str) -> () uses console { print("{prefix}{s}") }
+}
+
+fn announced(prefix: Str) -> Fn(Str) -> () uses console
     uses console
+{
+    print("making {prefix}")
+    make_logger(prefix)
+}
+
+fn pick(loud: Bool) -> Fn(Str) -> () uses console {
+    let quiet = fn(s: Str) -> () { () }
+    let f = if loud { shout } else { quiet }
+    f
+}
+
+fn read_config(name: Str) -> Str
+    uses fs.read(config/)
+{
+    let open = fn(path: Str) -> Str or IoError uses fs.read(config/) { read_file(path) }
+    match open(name) {
+        ok(text) => text
+        err(_) => "missing"
+    }
+}
+
+fn main()
+    uses console, fs.read(config/)
 {
     each(["a", "b"], shout)
     each(["c"], fn(s: Str) -> () uses console { print("<{s}>") })
@@ -36,4 +63,12 @@ fn main()
     each(["d"], quiet)
     report(Reporter(name: "ops", send: shout), "up")
     print(twice(fn(n: Int) -> Int { n * 3 }, 2))
+    let log = announced("> ")
+    log("ready")
+    each(["e", "f"], pick(true))
+    each(["g"], pick(false))
+    let both = [shout, fn(s: Str) -> () { () }]
+    both[0]("list")
+    let dir = "sec" + "ret/"
+    print(read_config(dir + "key.txt"))
 }

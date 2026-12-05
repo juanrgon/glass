@@ -506,7 +506,9 @@ function lists its effects the same way a named one does:
 ```
 
 A function with fewer effects fits where more are allowed, so a pure
-function can be passed to `each_line`. The reverse is an error.
+function can be passed to `each_line`. The reverse is an error. A `mut`
+argument must match its parameter's type exactly, effects included, so a
+function can't slip a function with effects back into a pure variable.
 
 `map`, `filter`, `fold` and `sort_by` only take functions without
 effects. They run the function out of sight, so an effect there would not

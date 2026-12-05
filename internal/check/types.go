@@ -661,6 +661,20 @@ func merge(a, b Type) (Type, bool) {
 			return nil, false
 		}
 		return &Tuple{Elems: es}, true
+	case *Fn:
+		// Two functions of the same shape merge into one that may use the
+		// effects of either.
+		bt, ok := b.(*Fn)
+		if !ok || !same(at.Ret, bt.Ret) || !allSame(at.Params, bt.Params) {
+			return a, same(a, b)
+		}
+		uses := append([]syntax.Effect{}, at.Uses...)
+		for _, e := range bt.Uses {
+			if !effectsWithin([]syntax.Effect{e}, uses) {
+				uses = append(uses, e)
+			}
+		}
+		return &Fn{Params: at.Params, Muts: at.Muts, Ret: at.Ret, Uses: uses}, true
 	case *Record:
 		bt, ok := b.(*Record)
 		if !ok || at.Base() != bt.Base() || at.Origin == nil {
