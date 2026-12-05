@@ -1,0 +1,31 @@
+unit usd
+unit eur
+
+enum Status {
+    Open
+    Paid
+    Refunded
+}
+
+fn notify(id: Str) -> Str or NetError {
+    http_get("https://api.trackly.io/orders/{id}")
+}
+
+fn label(s: Status) -> Str {
+    match s {
+        Open => "open"
+        _ => "closed"
+    }
+}
+
+fn total(prices: List[Int[usd]], fee: Int[eur]) -> Int[usd] {
+    sum(prices) + fee
+}
+
+fn clean(xs: List[Int]) -> Int {
+    sort(xs)
+    if len(xs) {
+        return xs[0]
+    }
+    0
+}

@@ -63,6 +63,17 @@ func init() {
 			}
 			return tUnit
 		}},
+		"sort_by": {params: []string{"mut xs", "key"}, doc: "sort xs in place by key(item), smallest first; ties keep their order", check: func(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {
+			lt := c.listArg(a[0], "sort_by")
+			if lt == nil {
+				c.expr(a[1], nil)
+				return tUnit
+			}
+			if f := c.fnArg(a[1], []Type{lt.Elem}, nil, "sort_by"); f != nil && !isNum(f.Ret) && !isBasic(f.Ret, "Str") && !isInvalid(f.Ret) {
+				c.errorf(a[1].At(), "", "sort_by needs a key of Int, Dec or Str, not %s", typeStr(f.Ret))
+			}
+			return tUnit
+		}},
 		"reverse": {params: []string{"xs"}, doc: "a new list in the opposite order", check: func(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {
 			if lt := c.listArg(a[0], "reverse"); lt != nil {
 				return lt

@@ -1,0 +1,12 @@
+// Imports name every value they bring in.
+
+use geometry.{cm, Rect, perimeter, square}
+
+fn fence_length(yards: List[Rect]) -> Int[cm] {
+    sum(map(yards, perimeter))
+}
+
+example "imported functions, types and units work" {
+    let yards = [square(2cm), Rect(width: 1cm, height: 4cm)]
+    expect fence_length(yards) == 18cm
+}

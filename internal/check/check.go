@@ -1586,11 +1586,32 @@ func variantShape(name string, n int) string {
 
 // hostOf returns the host of a literal URL, or "*" when it is not known
 // until the program runs.
+// The host is known when it sits in the fixed text before any
+// {interpolation}, as in "https://api.example.com/items/{id}".
 func hostOf(e syntax.Expr) string {
-	if s, ok := literal(e); ok {
-		if u, err := url.Parse(s); err == nil && u.Host != "" {
-			return u.Hostname()
+	s, ok := e.(*syntax.StrLit)
+	if !ok {
+		return "*"
+	}
+	var prefix strings.Builder
+	complete := true
+	for _, p := range s.Parts {
+		if p.IsExpr {
+			complete = false
+			break
 		}
+		prefix.WriteString(p.Text)
+	}
+	text := prefix.String()
+	if !complete {
+		// The host must be followed by a / before the first {expression}.
+		scheme := strings.Index(text, "://")
+		if scheme < 0 || !strings.Contains(text[scheme+3:], "/") {
+			return "*"
+		}
+	}
+	if u, err := url.Parse(text); err == nil && u.Host != "" {
+		return u.Hostname()
 	}
 	return "*"
 }

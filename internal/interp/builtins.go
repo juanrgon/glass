@@ -100,6 +100,24 @@ func (m *machine) builtin(name string, e *syntax.Call, en *env) Value {
 		sort.SliceStable(items, func(i, j int) bool { return compare(items[i], items[j]) < 0 })
 		c.v = &List{Items: items}
 		return UnitV{}
+	case "sort_by":
+		c := mutCell(0)
+		items := append([]Value(nil), c.v.(*List).Items...)
+		keys := make([]Value, len(items))
+		for i, v := range items {
+			keys[i] = m.callValue(args[1], []Value{v}, p)
+		}
+		idx := make([]int, len(items))
+		for i := range idx {
+			idx[i] = i
+		}
+		sort.SliceStable(idx, func(i, j int) bool { return compare(keys[idx[i]], keys[idx[j]]) < 0 })
+		sorted := make([]Value, len(items))
+		for i, k := range idx {
+			sorted[i] = items[k]
+		}
+		c.v = &List{Items: sorted}
+		return UnitV{}
 	case "reverse":
 		src := list(0).Items
 		items := make([]Value, len(src))

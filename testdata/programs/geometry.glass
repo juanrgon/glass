@@ -1,0 +1,20 @@
+// A module imported by imports.glass.
+
+unit cm
+
+type Rect {
+    width: Int[cm]
+    height: Int[cm]
+}
+
+fn perimeter(r: Rect) -> Int[cm] {
+    2 * (r.width + r.height)
+}
+
+fn square(side: Int[cm]) -> Rect {
+    Rect(width: side, height: side)
+}
+
+example "perimeter of a square" {
+    expect perimeter(square(3cm)) == 12cm
+}

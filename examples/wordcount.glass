@@ -1,0 +1,56 @@
+// Count how often each word appears in standard input.
+// Try it: echo "the cat and the hat" | glass run examples/wordcount.glass
+
+type Count {
+    word: Str
+    n: Int
+}
+
+fn words(text: Str) -> List[Str] {
+    var out: List[Str] = []
+    for line in lines(lower(text)) {
+        for word in split(trim(line), " ") {
+            if word != "" {
+                push(mut out, word)
+            }
+        }
+    }
+    out
+}
+
+// count returns each word once, most common first. Ties stay in
+// alphabetical order.
+fn count(all: List[Str]) -> List[Count] {
+    var sorted = all
+    sort(mut sorted)
+    var counts: List[Count] = []
+    for word in sorted {
+        let last = len(counts) - 1
+        if last >= 0 and counts[last].word == word {
+            counts[last].n = counts[last].n + 1
+        } else {
+            push(mut counts, Count(word: word, n: 1))
+        }
+    }
+    sort_by(mut counts, fn(c: Count) -> Int { -c.n })
+    counts
+}
+
+fn main()
+    uses console
+{
+    for c in count(words(stdin())) {
+        print("{c.n}  {c.word}")
+    }
+}
+
+example "counts repeated words, ignoring case" {
+    let result = count(words("the cat and the hat\nThe end"))
+    expect result[0] == Count(word: "the", n: 3)
+    expect result[1] == Count(word: "and", n: 1)
+    expect len(result) == 5
+}
+
+example "blank input has no words" {
+    expect count(words("  \n\n")) == []
+}
