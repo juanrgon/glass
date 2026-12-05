@@ -1,0 +1,8 @@
+{
+  "examples": [],
+  "main": {
+    "stdout": "",
+    "stderr": "testdata/cases/gives_failure.glass:2:22: half broke its gives promise: result * 2 == n\n    result is 3\n    result * 2 is 6\n    n is 7\n    at half, called from main at testdata/cases/gives_failure.glass:10:15\n",
+    "exit_code": 1
+  }
+}

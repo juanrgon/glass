@@ -1,0 +1,36 @@
+{
+  "examples": [
+    {
+      "name": "values",
+      "pass": true
+    },
+    {
+      "name": "records and enums",
+      "pass": true
+    },
+    {
+      "name": "errors are values",
+      "pass": true
+    },
+    {
+      "name": "mut is visible at the call",
+      "pass": true
+    },
+    {
+      "name": "contracts",
+      "pass": true
+    },
+    {
+      "name": "lambdas",
+      "pass": true
+    },
+    {
+      "name": "files are not available in examples",
+      "pass": true
+    }
+  ],
+  "main": {
+    "stdout": "trip: 15km\n[\"Dune\"]\n",
+    "exit_code": 0
+  }
+}

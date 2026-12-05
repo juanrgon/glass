@@ -1,0 +1,11 @@
+fn half(n: Int) -> Int
+    gives result * 2 == n
+{
+    div(n, 2)
+}
+
+fn main()
+    uses console
+{
+    print(half(7))
+}

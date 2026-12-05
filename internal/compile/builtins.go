@@ -180,7 +180,7 @@ func (f *fnGen) minMax(name string, t check.Type, a []string) string {
 	gt := g.gotype(t)
 	fn := fmt.Sprintf("%s%d", name, g.id(t))
 	g.helper(fn, func(sb *strings.Builder) {
-		// Like the interpreter: min keeps a unless b is smaller; max keeps
+		// min keeps a unless b is smaller; max keeps
 		// a unless b is larger.
 		test := g.lessExpr(t, "b", "a")
 		if name == "max" {

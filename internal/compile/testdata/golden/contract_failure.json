@@ -1,0 +1,8 @@
+{
+  "examples": [],
+  "main": {
+    "stdout": "",
+    "stderr": "testdata/cases/contract_failure.glass:2:18: pct was called with a broken needs condition: n >= 0 and n <= 100\n    n is 120\n    at pct, called from show at testdata/cases/contract_failure.glass:8:10\n    at show, called from main at testdata/cases/contract_failure.glass:14:15\n",
+    "exit_code": 1
+  }
+}

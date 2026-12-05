@@ -1,0 +1,99 @@
+enum Shape {
+    Circle(Int)
+    Square(Int)
+    Dot
+}
+
+enum Oops {
+    Bad(Str)
+}
+
+fn say(s: Str, n: Int) -> Int
+    uses console
+{
+    print(s)
+    n
+}
+
+fn pick(s: Shape) -> Int {
+    let base = match s {
+        Circle(r) => {
+            if r > 10 {
+                return 0
+            }
+            r * 3
+        }
+        Square(w) => w * w
+        Dot => 1
+    }
+    base + 1
+}
+
+fn parse_both(a: Str, b: Str) -> Int or Oops {
+    let x = try parse_int(a) else Oops.Bad(a)
+    let y = if x > 0 { try parse_int(b) else Oops.Bad(b) } else { 0 }
+    ok(x + y)
+}
+
+fn first_big(xs: List[Int]) -> Int {
+    for x in xs {
+        if x > 5 {
+            return x
+        }
+    }
+    -1
+}
+
+example "order of side effects" {
+    let n = say("a", 1) + if say("b", 2) > 1 { say("c", 3) } else { say("d", 4) } + say("e", 5)
+    expect n == 9
+    let short = say("left", 0) > 1 and say("right", 1) > 0
+    expect not short
+    let long = say("left", 0) > 1 or {
+        say("block", 1) > 0
+    }
+    expect long
+}
+
+example "match and early return" {
+    expect pick(Shape.Circle(2)) == 7
+    expect pick(Shape.Circle(20)) == 1
+    expect pick(Shape.Square(3)) == 10
+    expect pick(Shape.Dot) == 2
+    expect first_big([1, 9, 3]) == 9
+    expect first_big([1]) == -1
+}
+
+example "try inside if" {
+    expect parse_both("2", "3") == ok(5)
+    expect parse_both("0", "x") == ok(0)
+    expect parse_both("2", "x") == err(Oops.Bad("x"))
+    expect parse_both("q", "3") == err(Oops.Bad("q"))
+}
+
+example "lambdas read the latest value" {
+    var total = 1
+    let f = fn(x: Int) -> Int { x + total }
+    total = 10
+    expect f(1) == 11
+    expect map([1, 2], f) == [11, 12]
+    expect fold([1, 2, 3], 0, fn(acc: Int, x: Int) -> Int { acc + x }) == 6
+    let sq = fn(s: Shape) -> Int {
+        match s {
+            Square(w) => w * w
+            _ because "only squares count" => 0
+        }
+    }
+    expect sq(Shape.Square(4)) == 16
+    let make = Shape.Circle
+    expect make(3) == Shape.Circle(3)
+}
+
+example "decimals and units" {
+    let price = 19.99
+    expect price * 3.0 == 59.97
+    expect round(2.5) == 3
+    expect floor(-2.5) == -3
+    expect 1.0 / 3.0 > 0.33
+    print("{1.0 / 3.0} {round(-2.5)} {div(-7, 2)} {-7 % 3}")
+}

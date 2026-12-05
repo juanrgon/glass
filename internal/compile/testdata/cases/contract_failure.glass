@@ -1,0 +1,15 @@
+fn pct(n: Int) -> Int
+    needs n >= 0 and n <= 100
+{
+    n
+}
+
+fn show(n: Int) -> Str {
+    "{pct(n)}%"
+}
+
+fn main()
+    uses console
+{
+    print(show(120))
+}
