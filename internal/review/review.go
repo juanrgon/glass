@@ -11,8 +11,8 @@ import (
 	"strings"
 
 	"github.com/juanrgon/glass/internal/check"
-	"github.com/juanrgon/glass/internal/format"
 	"github.com/juanrgon/glass/internal/compile"
+	"github.com/juanrgon/glass/internal/format"
 	"github.com/juanrgon/glass/internal/syntax"
 )
 
