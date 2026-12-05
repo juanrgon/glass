@@ -84,6 +84,22 @@ type Shelf[T] {
     items: List[T]
 }
 
+fn find_book(books: List[Book], title: Str) -> Option[Book] {
+    for b in books {
+        if b.title == title {
+            return Option.Some(b)
+        }
+    }
+    Option.None
+}
+
+fn price_of(books: List[Book], title: Str) -> Str {
+    match find_book(books, title) {
+        Some(b) => "{b.price}"
+        None => "not in stock"
+    }
+}
+
 fn main()
     uses console
 {
@@ -146,6 +162,14 @@ example "generics" {
     expect last(shelf.items) == "Hyperion"
     let empty: Shelf[Book] = Shelf(label: "new", items: [])
     expect len(empty.items) == 0
+}
+
+example "options" {
+    let books = [Book(title: "Dune", pages: 412, price: 9.99usd)]
+    expect price_of(books, "Dune") == "9.99usd"
+    expect price_of(books, "Emma") == "not in stock"
+    let nothing: Option[Int] = Option.None
+    expect nothing != Option.Some(0)
 }
 
 example "files are not available in examples" {

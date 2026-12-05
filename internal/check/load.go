@@ -8,8 +8,14 @@ import (
 	"github.com/juanrgon/glass/internal/syntax"
 )
 
-// Prelude holds the error enums that built-in functions return.
-const Prelude = `enum IoError {
+// Prelude holds the types every program can use without importing them:
+// Option, and the error enums that built-in functions return.
+const Prelude = `enum Option[T] {
+	Some(T)
+	None
+}
+
+enum IoError {
 	NotFound(Str)
 	Denied(Str)
 	Failed(Str)

@@ -144,7 +144,7 @@ func Check(prog *Program) Errors {
 			}
 			if _, clash := prog.Prelude.types[name]; clash {
 				start, _ := d.Span()
-				c.errorf(start, "pick another name", "%s is a built-in error type", name)
+				c.errorf(start, "pick another name", "%s is a built-in type", name)
 			}
 		}
 		for k, v := range prog.Prelude.types {
@@ -1090,8 +1090,12 @@ func (c *checker) name(e *syntax.Name) Type {
 		return tInvalid
 	}
 	switch e.Name {
-	case "null", "nil", "None", "undefined":
-		return c.unknown(e, "Glass has no null; use an enum, or a result like T or E")
+	case "None":
+		return c.unknown(e, "write Option.None, and give the name a type like Option[Int]")
+	case "Some":
+		return c.unknown(e, "write Option.Some(...)")
+	case "null", "nil", "undefined":
+		return c.unknown(e, "Glass has no null; use Option[T], with Option.Some(x) and Option.None")
 	case "this", "self":
 		return c.unknown(e, "Glass has no methods; pass the value as a parameter")
 	}

@@ -204,6 +204,32 @@ anonymous function with the types you need.
 Generic code is compiled once for each set of types it is used with, so
 it runs as fast as code written for one type.
 
+## Option
+
+Glass has no null. A value that may be missing is an `Option[T]`, which
+is either `Option.Some(x)` or `Option.None`:
+
+```glass
+fn find_book(books: List[Book], title: Str) -> Option[Book] {
+    for b in books {
+        if b.title == title {
+            return Option.Some(b)
+        }
+    }
+    Option.None
+}
+```
+
+To use the value, `match` on it. The compiler makes sure the missing case
+is handled:
+
+```glass
+    match find_book(books, title) {
+        Some(b) => "{b.price}"
+        None => "not in stock"
+    }
+```
+
 ## Errors
 
 A function that can fail returns `T or E`. `ok(x)` is success and
@@ -242,7 +268,8 @@ each one. A result that can fail can't be ignored: use it, `try` it, or
 `match` on it.
 
 The built-in errors are `IoError`, `NetError`, `ParseError` and
-`DbError`.
+`DbError`. Use `T or E` when you need to say why something failed, and
+`Option[T]` when "nothing" is a normal answer.
 
 ## Effects
 
