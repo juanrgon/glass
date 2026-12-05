@@ -1,0 +1,25 @@
+fn add(a: Int, b: Int) -> Int {
+    a + b
+}
+
+example "overflow" {
+    let big = 9_223_372_036_854_775_807
+    expect big + 1 > 0
+}
+
+example "wrong answers keep going" {
+    print("start")
+    expect add(1, 2) == 4
+    expect add(2, 2) == 4 and add(1, 1) == 3
+    expect [1, 2] == [1, 2, 3]
+    print("end")
+}
+
+example "index out of range" {
+    let xs = [1, 2, 3]
+    expect xs[5] == 0
+}
+
+example "panic" {
+    panic("stop here")
+}

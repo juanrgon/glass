@@ -122,10 +122,27 @@ func (e *Error) Error() string {
 	for _, d := range e.Detail {
 		sb.WriteString("\n    " + d)
 	}
-	for _, s := range e.Stack {
-		sb.WriteString("\n    at " + s)
+	// Deep recursion repeats the same line thousands of times; show it
+	// once with a count.
+	for i := 0; i < len(e.Stack); {
+		j := i + 1
+		for j < len(e.Stack) && e.Stack[j] == e.Stack[i] {
+			j++
+		}
+		sb.WriteString("\n    at " + e.Stack[i])
+		if n := j - i - 1; n > 0 {
+			fmt.Fprintf(&sb, "\n    ... the same line %d more time%s", n, plural(n))
+		}
+		i = j
 	}
 	return sb.String()
+}
+
+func plural(n int) string {
+	if n == 1 {
+		return ""
+	}
+	return "s"
 }
 
 func posAt(i int32) Pos {

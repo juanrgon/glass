@@ -1,0 +1,8 @@
+{
+  "examples": [],
+  "main": {
+    "stdout": "before\n",
+    "stderr": "main returned an error: Problem.Broken(\"disk\")\n",
+    "exit_code": 1
+  }
+}

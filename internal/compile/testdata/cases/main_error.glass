@@ -1,0 +1,10 @@
+enum Problem {
+    Broken(Str)
+}
+
+fn main() -> () or Problem
+    uses console
+{
+    print("before")
+    err(Problem.Broken("disk"))
+}

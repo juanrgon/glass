@@ -1,0 +1,85 @@
+type Bag {
+    name: Str
+    items: List[Int]
+}
+
+fn add_one(mut xs: List[Int]) {
+    push(mut xs, 1)
+    xs[0] = 100
+}
+
+fn keep(xs: List[Int]) -> List[Int] {
+    xs
+}
+
+example "copies never change" {
+    var a = [1, 2, 3]
+    let b = a
+    a[0] = 9
+    expect b == [1, 2, 3]
+    expect a == [9, 2, 3]
+    var grid = [[1, 2], [3, 4]]
+    let row = grid[0]
+    grid[0][1] = 7
+    expect row == [1, 2]
+    expect grid == [[1, 7], [3, 4]]
+    var g2 = grid
+    g2[1][0] = 5
+    expect grid == [[1, 7], [3, 4]]
+    expect g2 == [[1, 7], [5, 4]]
+}
+
+example "records hold copies" {
+    var bag = Bag(name: "a", items: [1, 2])
+    let before = bag
+    bag.items[0] = 50
+    expect before.items == [1, 2]
+    expect bag.items == [50, 2]
+    let other = bag with (name: "b")
+    bag.items[1] = 0
+    expect other.items == [50, 2]
+    expect bag.items == [50, 0]
+}
+
+example "mut params change only the caller's variable" {
+    var xs = [5, 6]
+    let copy = xs
+    add_one(mut xs)
+    expect xs == [100, 6, 1]
+    expect copy == [5, 6]
+    var ys = keep(xs)
+    ys[0] = 1
+    expect xs == [100, 6, 1]
+}
+
+example "push in a loop" {
+    var xs: List[Int] = []
+    for i in 0..1000 {
+        push(mut xs, i)
+    }
+    expect len(xs) == 1000
+    expect sum(xs) == 499_500
+    var seen: List[List[Int]] = []
+    var cur: List[Int] = []
+    for i in 0..3 {
+        push(mut cur, i)
+        push(mut seen, cur)
+    }
+    expect seen == [[0], [0, 1], [0, 1, 2]]
+}
+
+example "loops see the list as it was" {
+    var xs = [1, 2, 3]
+    for x in xs {
+        push(mut xs, x * 10)
+    }
+    expect xs == [1, 2, 3, 10, 20, 30]
+}
+
+example "sort makes its own copy" {
+    var xs = [3, 1, 2]
+    let before = xs
+    sort(mut xs)
+    expect xs == [1, 2, 3]
+    expect before == [3, 1, 2]
+}

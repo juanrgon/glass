@@ -1,0 +1,8 @@
+{
+  "examples": [
+    {
+      "name": "imported functions, types and units work",
+      "pass": true
+    }
+  ]
+}

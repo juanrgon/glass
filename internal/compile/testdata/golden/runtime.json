@@ -1,0 +1,44 @@
+{
+  "examples": [
+    {
+      "name": "decimals are exact",
+      "pass": true
+    },
+    {
+      "name": "integer division is explicit",
+      "pass": true
+    },
+    {
+      "name": "units stay attached",
+      "pass": true
+    },
+    {
+      "name": "enums and match",
+      "pass": true
+    },
+    {
+      "name": "mut parameters change the caller's variable",
+      "pass": true
+    },
+    {
+      "name": "copies never share changes",
+      "pass": true
+    },
+    {
+      "name": "records are values",
+      "pass": true
+    },
+    {
+      "name": "lists and text",
+      "pass": true
+    },
+    {
+      "name": "loops",
+      "pass": true
+    },
+    {
+      "name": "examples run in a sandbox",
+      "pass": true
+    }
+  ]
+}

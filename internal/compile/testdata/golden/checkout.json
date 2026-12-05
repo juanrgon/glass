@@ -1,0 +1,24 @@
+{
+  "examples": [
+    {
+      "name": "subtotal adds every item",
+      "pass": true
+    },
+    {
+      "name": "tax is exact, with no float rounding",
+      "pass": true
+    },
+    {
+      "name": "an empty order cannot be charged",
+      "pass": true
+    },
+    {
+      "name": "charging marks the order paid",
+      "pass": true
+    }
+  ],
+  "main": {
+    "stdout": "subtotal: 12.25usd\ntax: 1.010625usd\norder A-100 is paid\n",
+    "exit_code": 0
+  }
+}

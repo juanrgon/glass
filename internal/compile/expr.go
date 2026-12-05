@@ -309,7 +309,7 @@ func (g *gen) exampleDecl(mod *check.Module, ex *syntax.ExampleDecl, name string
 }
 
 // explain returns a Go expression listing "x is value" for the parts of a
-// failed condition, the way the Glass interpreter explained them.
+// failed condition.
 func (f *fnGen) explain(e syntax.Expr) string {
 	var b strings.Builder
 	s := f.sub(&b, f.ind+1)
