@@ -179,6 +179,14 @@ func (f *fnGen) builtin(name string, e *syntax.Call, want check.Type) string {
 		return f.minMax(name, argT(0), a)
 	case "now":
 		return "rt.Now(" + p + ")"
+	case "env":
+		opt := rt.(*check.Enum)
+		fn := fmt.Sprintf("env%d", g.id(opt))
+		g.helper(fn, func(sb *strings.Builder) {
+			fmt.Fprintf(sb, "func %s(name string, pos int32) %s {\n\tif v, ok := rt.Env(name, pos); ok {\n\t\treturn %s{F0: v}\n\t}\n\treturn %s{}\n}\n\n",
+				fn, g.gotype(opt), g.variant(opt, "Some"), g.variant(opt, "None"))
+		})
+		return fmt.Sprintf("%s(%s, %s)", fn, a[0], p)
 	case "random":
 		return fmt.Sprintf("rt.Random(%s, %s, %s)", a[0], a[1], p)
 	case "read_file", "write_file", "http_get", "db_get":

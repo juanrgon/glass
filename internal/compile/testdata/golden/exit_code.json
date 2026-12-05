@@ -1,0 +1,7 @@
+{
+  "examples": [],
+  "main": {
+    "stdout": "exiting with 7\n",
+    "exit_code": 7
+  }
+}

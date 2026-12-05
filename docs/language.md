@@ -24,6 +24,39 @@ fn main()
 
 `main` prints, so it says `uses console`. More on that below.
 
+`glass build file.glass` makes a native binary instead. Glass turns the
+program into Go code and builds it, so it needs Go installed.
+
+`main` can also take the program's arguments and return an exit code.
+Both show in its signature:
+
+```glass
+fn main(args: List[Str]) -> Int
+    uses console, env(GLASS_GREETING)
+{
+    let greeting = match env("GLASS_GREETING") {
+        Some(g) => g
+        None => "Hello"
+    }
+    match flag(args, "--name") {
+        Some(name) => {
+            print("{greeting}, {name}!")
+            0
+        }
+        None => {
+            print("usage: greet --name NAME")
+            2
+        }
+    }
+}
+```
+
+`args` holds the words after the program name. The `Int` that `main`
+returns is the exit code, from 0 to 255. `main` can also return `()`, or
+either one with an error, like `Int or ParseError`: an error prints and
+exits with 1. Reading an environment variable is an effect, `env`, and it
+can be narrowed to one variable like `env(GLASS_GREETING)`.
+
 ## Values
 
 ```glass
@@ -471,6 +504,7 @@ The effects are:
 | `net`        | network requests              | `net(api.stripe.com)` |
 | `db.read`    | reading the database          | `db.read(orders)`     |
 | `db.write`   | writing the database          | `db.write(orders)`    |
+| `env`        | reading environment variables | `env(HOME)`           |
 
 The rules:
 
@@ -555,6 +589,7 @@ Examples run in a sandbox, so they give the same answer every time:
 - the clock reads 0
 - random numbers come from a fixed seed
 - the database starts empty
+- no environment variables are set
 
 ```glass
 example "files are not available in examples" {

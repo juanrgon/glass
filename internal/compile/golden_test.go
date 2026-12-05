@@ -53,6 +53,12 @@ type mainOutcome struct {
 // goldenInput is what every program with a main reads from stdin.
 const goldenInput = "the cat and the hat\nthe end\n"
 
+// goldenArgs are the arguments every program with a main is given, and
+// goldenEnv is an environment variable set for it.
+var goldenArgs = []string{"--name", "Ada"}
+
+const goldenEnv = "GLASS_GOLDEN_GREETING"
+
 // TestGolden compiles every sample program, runs its examples and main,
 // and compares what happened with the saved results in testdata/golden.
 // Run "go test ./internal/compile -update" to save new results, then
@@ -115,7 +121,8 @@ func run(t *testing.T, prog *check.Program) outcome {
 		return out
 	}
 	var stdout, stderr bytes.Buffer
-	code, err := compile.Run(prog, nil, strings.NewReader(goldenInput), &stdout, &stderr)
+	t.Setenv(goldenEnv, "hello")
+	code, err := compile.Run(prog, goldenArgs, strings.NewReader(goldenInput), &stdout, &stderr)
 	if err != nil {
 		t.Fatal(err)
 	}

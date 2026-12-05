@@ -1,0 +1,36 @@
+// Say hello to the name given after --name.
+// Try it: glass run examples/greet.glass --name Ada
+// Set GLASS_GREETING to change the greeting.
+
+fn flag(args: List[Str], name: Str) -> Option[Str] {
+    for (i, a) in enumerate(args) {
+        if a == name and i + 1 < len(args) {
+            return Option.Some(args[i + 1])
+        }
+    }
+    Option.None
+}
+
+fn main(args: List[Str]) -> Int
+    uses console, env(GLASS_GREETING)
+{
+    let greeting = match env("GLASS_GREETING") {
+        Some(g) => g
+        None => "Hello"
+    }
+    match flag(args, "--name") {
+        Some(name) => {
+            print("{greeting}, {name}!")
+            0
+        }
+        None => {
+            print("usage: greet --name NAME")
+            2
+        }
+    }
+}
+
+example "flags are found by name" {
+    expect flag(["--name", "Ada"], "--name") == Option.Some("Ada")
+    expect flag(["--name"], "--name") == Option.None
+}

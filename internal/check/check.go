@@ -20,6 +20,7 @@ var KnownEffects = map[string]bool{
 	"net":      true,
 	"db.read":  true,
 	"db.write": true,
+	"env":      true,
 }
 
 // Errors is a list of errors sorted by position.
@@ -261,6 +262,7 @@ func Check(prog *Program) Errors {
 			}
 		}
 	}
+	c.checkMain()
 	sort.SliceStable(c.errs, func(i, j int) bool {
 		a, b := c.errs[i], c.errs[j]
 		if a.File != b.File {
@@ -529,7 +531,7 @@ func (c *checker) effectList(uses []syntax.Effect) {
 		takesArg, known := KnownEffects[e.Name]
 		switch {
 		case !known:
-			c.errorf(e.Pos, "known effects: console, clock, random, fs.read, fs.write, net, db.read, db.write",
+			c.errorf(e.Pos, "known effects: console, clock, random, fs.read, fs.write, net, db.read, db.write, env",
 				"unknown effect %s", e.Name)
 		case e.Arg != "" && !takesArg:
 			c.errorf(e.Pos, "", "%s does not take an argument", e.Name)
@@ -833,6 +835,39 @@ func (c *checker) checkFn(d *syntax.FnDecl) {
 		}
 	}
 	c.fn = nil
+}
+
+// checkMain checks the shape of the entry file's main. It may take the
+// program's arguments, so reading them shows in its signature, and it may
+// return an Int to set the exit code.
+func (c *checker) checkMain() {
+	m := c.prog.Entry
+	if m == nil {
+		return
+	}
+	fi := m.fns["main"]
+	if fi == nil || fi.Module != m {
+		return
+	}
+	c.mod = m
+	d := fi.Decl
+	if len(fi.TypeParams) > 0 {
+		c.errorf(d.Start, "", "fn main cannot be generic")
+	}
+	argsOK := len(d.Params) == 0 ||
+		len(d.Params) == 1 && !d.Params[0].Mut && same(fi.Type.Params[0], &List{Elem: tStr})
+	if !argsOK {
+		c.errorf(d.Start, "write fn main(args: List[Str]) to read the program's arguments",
+			"fn main takes no parameters, or one List[Str] that holds the program's arguments")
+	}
+	ret := fi.Type.Ret
+	if r, ok := ret.(*Result); ok {
+		ret = r.Ok
+	}
+	if b, ok := ret.(*Basic); !ok || b.Unit != "" || (b.Name != "()" && b.Name != "Int") {
+		c.errorf(d.Start, "return Int to set the exit code, or () when there is none",
+			"fn main returns (), or an Int exit code, maybe with an error, but this one returns %s", typeStr(fi.Type.Ret))
+	}
 }
 
 func (c *checker) checkExample(d *syntax.ExampleDecl) {

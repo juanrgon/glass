@@ -1,0 +1,9 @@
+// main can return an Int, maybe with an error, to set the exit code.
+
+fn main() -> Int or ParseError
+    uses console
+{
+    let n = try parse_int("7")
+    print("exiting with {n}")
+    ok(n)
+}

@@ -193,16 +193,27 @@ func (g *gen) program() string {
 		if info == nil || info.Module != entry {
 			g.fail("%s has no fn main()", entry.Path)
 		}
-		if len(info.Decl.Params) > 0 || len(info.TypeParams) > 0 {
-			g.fail("%s: fn main() cannot take parameters", entry.Path)
+		// The checker allows main to take the arguments as a List[Str] and
+		// to return an exit code as an Int, either one maybe with an error.
+		pos := g.pos(entry.Path, info.Decl.Start)
+		args := ""
+		if len(info.Decl.Params) == 1 {
+			args = ", rt.ListOf[string](os.Args[1:]...)"
 		}
-		call := fmt.Sprintf("%s(%s)", g.fnNames[info.Decl], g.pos(entry.Path, info.Decl.Start))
-		onErr := "\t\t_ = r\n"
-		if r, ok := info.Type.Ret.(*check.Result); ok {
-			onErr = fmt.Sprintf("\t\tif !r.Ok {\n\t\t\treturn \"main returned an error: \" + %s(r.E)\n\t\t}\n", g.reprFn(r.Err))
+		call := fmt.Sprintf("%s(%s%s)", g.fnNames[info.Decl], pos, args)
+		var body strings.Builder
+		ret, val := info.Type.Ret, "r"
+		if r, ok := ret.(*check.Result); ok {
+			fmt.Fprintf(&body, "\t\tif !r.Ok {\n\t\t\treturn \"main returned an error: \" + %s(r.E), 1\n\t\t}\n", g.reprFn(r.Err))
+			ret, val = r.Ok, "r.V"
 		}
-		fmt.Fprintf(&main, "func main() {\n\trt.Init(positions, fns)\n\tos.Exit(rt.RunMain(%q, func() string {\n\t\tr := %s\n%s\t\treturn \"\"\n\t}))\n}\n",
-			entry.Path, call, onErr)
+		if isUnit(ret) {
+			body.WriteString("\t\t_ = r\n\t\treturn \"\", 0\n")
+		} else {
+			fmt.Fprintf(&body, "\t\treturn \"\", rt.ExitCode(%s, %s)\n", val, pos)
+		}
+		fmt.Fprintf(&main, "func main() {\n\trt.Init(positions, fns)\n\tos.Exit(rt.RunMain(%q, func() (string, int) {\n\t\tr := %s\n%s\t}))\n}\n",
+			entry.Path, call, body.String())
 	case Tests:
 		var exs []string
 		n := 0

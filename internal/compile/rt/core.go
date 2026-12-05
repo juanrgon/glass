@@ -259,17 +259,19 @@ func TryBool(f func() bool) bool {
 
 // RunMain runs a compiled program's main function and returns the exit
 // code. main returns a message when it ends with an error.
-func RunMain(entry string, main func() string) int {
+func RunMain(entry string, main func() (string, int)) int {
 	w := bufio.NewWriterSize(os.Stdout, 64<<10)
 	Out, In = w, os.Stdin
 	reset("<start>", entry)
 	code := 0
 	err := Catch(func() {
-		if msg := main(); msg != "" {
+		msg, c := main()
+		if msg != "" {
 			w.Flush()
 			fmt.Fprintln(os.Stderr, msg)
-			code = 1
+			c = 1
 		}
+		code = c
 	})
 	w.Flush()
 	for _, f := range exitFns {
@@ -305,6 +307,24 @@ func Stdin(pos int32) string {
 		stdin = &s
 	}
 	return *stdin
+}
+
+// ExitCode checks the Int that main returned and gives it as an exit code.
+func ExitCode(n int64, pos int32) int {
+	if n < 0 || n > 255 {
+		Fail(pos, nil, "main returned %d, but an exit code must be from 0 to 255", n)
+	}
+	return int(n)
+}
+
+// Env reads an environment variable. In examples nothing is set, so they
+// give the same result on every machine.
+func Env(name string, pos int32) (string, bool) {
+	Need("env", name, pos)
+	if Sandbox {
+		return "", false
+	}
+	return os.LookupEnv(name)
 }
 
 // Now returns milliseconds since 1970.
