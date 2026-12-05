@@ -22,6 +22,27 @@ fn lookup(m: Map[Str, Int], k: Str) -> Int {
     }
 }
 
+fn tally[T](xs: List[T]) -> Map[T, Int] {
+    var counts: Map[T, Int] = [:]
+    for x in xs {
+        match get(counts, x) {
+            Some(n) => {
+                counts[x] = n + 1
+            }
+            None => {
+                counts[x] = 1
+            }
+        }
+    }
+    counts
+}
+
+example "generic code can use maps" {
+    expect tally(["a", "b", "a"]) == ["a": 2, "b": 1]
+    expect tally([3, 3, 3]) == [3: 3]
+    expect keys(tally([0.5, 0.25, 0.5])) == [0.5, 0.25]
+}
+
 type Shop {
     stock: Map[Str, Int]
 }

@@ -323,6 +323,49 @@ func hasFn(t Type) bool {
 	return false
 }
 
+// holdsFn reports whether a value of t can hold a function anywhere
+// inside it, including in record fields and enum payloads. Such values
+// cannot be compared, so they cannot be map keys or type arguments.
+func holdsFn(t Type) bool { return holdsFnSeen(t, map[string]bool{}) }
+
+func holdsFnSeen(t Type, seen map[string]bool) bool {
+	switch t := t.(type) {
+	case *Fn:
+		return true
+	case *List:
+		return holdsFnSeen(t.Elem, seen)
+	case *Map:
+		return holdsFnSeen(t.Key, seen) || holdsFnSeen(t.Val, seen)
+	case *Result:
+		return holdsFnSeen(t.Ok, seen) || holdsFnSeen(t.Err, seen)
+	case *Record:
+		k := typeStr(t)
+		if seen[k] {
+			return false
+		}
+		seen[k] = true
+		for _, f := range t.Fields() {
+			if holdsFnSeen(f.Type, seen) {
+				return true
+			}
+		}
+	case *Enum:
+		k := typeStr(t)
+		if seen[k] {
+			return false
+		}
+		seen[k] = true
+		for _, v := range t.Variants() {
+			for _, p := range v.Payload {
+				if holdsFnSeen(p, seen) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func anyFn(ts []Type) bool {
 	for _, t := range ts {
 		if hasFn(t) {
