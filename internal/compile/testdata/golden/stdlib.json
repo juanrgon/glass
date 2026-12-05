@@ -57,6 +57,14 @@
     {
       "name": "a bare Option.None still works",
       "pass": true
+    },
+    {
+      "name": "an empty [] takes its type from where it goes",
+      "pass": true
+    },
+    {
+      "name": "find and flatten hand back values, not links",
+      "pass": true
     }
   ],
   "main": {

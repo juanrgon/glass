@@ -275,6 +275,9 @@ func init() {
 				return tInvalid
 			}
 			c.comparableElem(a[0], lt, "unique")
+			if isInvalid(lt.Elem) {
+				return &List{} // an empty [] takes its type from where it goes
+			}
 			return lt
 		}},
 		"flatten": {params: []string{"xss"}, doc: "join a list of lists into one list", check: func(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {
@@ -283,14 +286,12 @@ func init() {
 				return tInvalid
 			}
 			if inner, ok := lt.Elem.(*List); ok {
-				if inner.Elem == nil {
-					return &List{Elem: tInvalid}
-				}
-				return inner
+				return &List{Elem: inner.Elem}
 			}
-			if !isInvalid(lt.Elem) {
-				c.errorf(a[0].At(), "", "flatten needs a list of lists, not %s", typeStr(lt))
+			if isInvalid(lt.Elem) {
+				return &List{} // an empty [] takes its type from where it goes
 			}
+			c.errorf(a[0].At(), "", "flatten needs a list of lists, not %s", typeStr(lt))
 			return tInvalid
 		}},
 		"pow": {params: []string{"base", "exp"}, doc: "base multiplied by itself exp times; both are plain Ints", check: func(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {

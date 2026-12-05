@@ -20,6 +20,20 @@ func (f *fnGen) builtin(name string, e *syntax.Call, want check.Type) string {
 		if ft, ok := f.typeOf(e.Args[1].Value, nil).(*check.Fn); ok && len(ft.Params) == 1 {
 			listWant = &check.List{Elem: ft.Params[0]}
 		}
+	case "unique", "slice":
+		// Or from the type the call must have.
+		if l, ok := f.typeOf(e, want).(*check.List); ok {
+			listWant = l
+		}
+	case "flatten":
+		if l, ok := f.typeOf(e, want).(*check.List); ok {
+			listWant = &check.List{Elem: l}
+		}
+	case "index_of":
+		// Or from the item it looks for.
+		if !isBasicName(f.typeOf(e.Args[0].Value, nil), "Str") {
+			listWant = &check.List{Elem: f.typeOf(e.Args[1].Value, nil)}
+		}
 	}
 	argT := func(i int) check.Type {
 		if i == 0 {
@@ -37,6 +51,9 @@ func (f *fnGen) builtin(name string, e *syntax.Call, want check.Type) string {
 			var w check.Type
 			if i < len(wants) {
 				w = wants[i]
+			}
+			if i == 0 && w == nil {
+				w = listWant
 			}
 			return f.expr(a.Value, w)
 		})
@@ -106,7 +123,7 @@ func (f *fnGen) builtin(name string, e *syntax.Call, want check.Type) string {
 			return f.val(e.Args[1].Value, rt)
 		})
 	case "any", "all", "find", "map", "filter":
-		a, nv = args(listWant)
+		a, nv = args()
 	case "contains", "get", "remove", "index_of":
 		switch t := argT(0).(type) {
 		case *check.List:
