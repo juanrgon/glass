@@ -63,6 +63,9 @@ func inspect(e Expr, f func(Expr) bool, fs func(Stmt)) {
 		Inspect(e.X, f)
 		for _, a := range e.Arms {
 			inspectPat(a.Pat, f)
+			if a.Guard != nil {
+				Inspect(a.Guard, f)
+			}
 			Inspect(a.Body, f)
 		}
 	case *Block:
@@ -100,6 +103,10 @@ func inspectPat(p Pattern, f func(Expr) bool) {
 		for _, a := range p.Elems {
 			inspectPat(a, f)
 		}
+	case *RecordPat:
+		for _, fp := range p.Fields {
+			inspectPat(fp.Pat, f)
+		}
 	}
 }
 
@@ -118,6 +125,10 @@ func PatNames(p Pattern) []string {
 		case *TuplePat:
 			for _, a := range p.Elems {
 				walk(a)
+			}
+		case *RecordPat:
+			for _, fp := range p.Fields {
+				walk(fp.Pat)
 			}
 		}
 	}

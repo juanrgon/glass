@@ -68,6 +68,14 @@ fn describe(s: Shape) -> Str {
     }
 }
 
+fn shelf_tag(b: Book) -> Str {
+    match b {
+        Book(pages: p) if p > 400 => "long read"
+        Book(title: "Dune") => "classic"
+        _ => "book"
+    }
+}
+
 fn longest(books: List[Book]) -> List[Str] {
     let big = filter(books, fn(b: Book) -> Bool { b.pages > 300 })
     map(big, fn(b: Book) -> Str { b.title })
@@ -189,6 +197,12 @@ example "lambdas" {
     ]
     expect longest(books) == ["Dune"]
     expect describe(Shape.Circle(1)) == "a shape"
+}
+
+example "record patterns and guards" {
+    expect shelf_tag(Book(title: "Dune", pages: 412, price: 9.99usd)) == "long read"
+    expect shelf_tag(Book(title: "Dune", pages: 300, price: 9.99usd)) == "classic"
+    expect shelf_tag(Book(title: "Holes", pages: 233, price: 7.50usd)) == "book"
 }
 
 example "loops" {

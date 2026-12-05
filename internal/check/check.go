@@ -1969,7 +1969,10 @@ func (c *checker) match(e *syntax.Match, want Type) Type {
 	for _, arm := range e.Arms {
 		c.push()
 		c.pattern(arm.Pat, xt)
-		if irrefutable(arm.Pat) {
+		if arm.Guard != nil {
+			c.cond(arm.Guard, "a match guard")
+		}
+		if irrefutable(arm.Pat) && arm.Guard == nil {
 			switch xt.(type) {
 			case *Enum, *Result:
 				if arm.Because == "" {
@@ -1992,7 +1995,10 @@ func (c *checker) match(e *syntax.Match, want Type) Type {
 			result = m
 		}
 		c.pop()
-		pats = append(pats, arm.Pat)
+		// A guarded arm may not fit, so it covers nothing for sure.
+		if arm.Guard == nil {
+			pats = append(pats, arm.Pat)
+		}
 	}
 	if !isInvalid(xt) {
 		if missing := missingCases(pats, xt); len(missing) > 0 {
@@ -2013,6 +2019,13 @@ func irrefutable(p syntax.Pattern) bool {
 	case *syntax.TuplePat:
 		for _, e := range p.Elems {
 			if !irrefutable(e) {
+				return false
+			}
+		}
+		return true
+	case *syntax.RecordPat:
+		for _, f := range p.Fields {
+			if !irrefutable(f.Pat) {
 				return false
 			}
 		}
@@ -2083,6 +2096,28 @@ func (c *checker) pattern(p syntax.Pattern, t Type) {
 		}
 		for i, e := range p.Elems {
 			c.pattern(e, tt.Elems[i])
+		}
+	case *syntax.RecordPat:
+		r, ok := t.(*Record)
+		if !ok || r.Name != p.Name {
+			if !isInvalid(t) {
+				c.errorf(p.P, "", "this pattern looks inside a %s, but the value is %s", p.Name, typeStr(t))
+			}
+			return
+		}
+		seen := map[string]bool{}
+		for _, fp := range p.Fields {
+			f, ok := r.Field(fp.Name)
+			if !ok {
+				c.errorf(fp.Pos, "", "%s has no field %s", r.Name, fp.Name)
+				continue
+			}
+			if seen[fp.Name] {
+				c.errorf(fp.Pos, "", "field %s is named twice", fp.Name)
+				continue
+			}
+			seen[fp.Name] = true
+			c.pattern(fp.Pat, f.Type)
 		}
 	case *syntax.VariantPat:
 		var payload []Type
@@ -2205,6 +2240,41 @@ func constructors(t Type) []ctor {
 				return tp.Elems, true
 			},
 			show: func(args []string) string { return "(" + strings.Join(args, ", ") + ")" }}}
+	case *Record:
+		fields := tt.Fields()
+		var payload []Type
+		for _, f := range fields {
+			payload = append(payload, f.Type)
+		}
+		return []ctor{{name: tt.Name, payload: payload,
+			matches: func(p syntax.Pattern) ([]syntax.Pattern, bool) {
+				rp, ok := p.(*syntax.RecordPat)
+				if !ok || rp.Name != tt.Name {
+					return nil, false
+				}
+				args := make([]syntax.Pattern, len(fields))
+				for i, f := range fields {
+					args[i] = &syntax.WildPat{}
+					for _, fp := range rp.Fields {
+						if fp.Name == f.Name {
+							args[i] = fp.Pat
+						}
+					}
+				}
+				return args, true
+			},
+			show: func(args []string) string {
+				var parts []string
+				for i, a := range args {
+					if a != "_" {
+						parts = append(parts, fields[i].Name+": "+a)
+					}
+				}
+				if len(parts) == 0 {
+					return "_"
+				}
+				return tt.Name + "(" + strings.Join(parts, ", ") + ")"
+			}}}
 	case *Basic:
 		if tt.Name != "Bool" {
 			return nil

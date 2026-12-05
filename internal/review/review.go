@@ -380,6 +380,10 @@ func localDefs(params []syntax.Param, gives []syntax.Gives, body *syntax.Block) 
 			for _, a := range p.Elems {
 				addPat(a)
 			}
+		case *syntax.RecordPat:
+			for _, f := range p.Fields {
+				addPat(f.Pat)
+			}
 		}
 	}
 	for _, g := range gives {

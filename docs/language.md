@@ -177,6 +177,25 @@ A catch-all `_` hides future cases, so it needs a reason:
         _ because "only dots get a name" => "a shape"
 ```
 
+A pattern can look inside a record by field name. Fields you leave out
+can hold anything. An arm can also add a guard with `if`: the arm only
+runs when the pattern fits and the guard is true. Otherwise the next arm
+gets a turn.
+
+```glass
+fn shelf_tag(b: Book) -> Str {
+    match b {
+        Book(pages: p) if p > 400 => "long read"
+        Book(title: "Dune") => "classic"
+        _ => "book"
+    }
+}
+```
+
+The compiler can't know when a guard is true, so a guarded arm never
+counts toward handling every case. Keep an arm without a guard for each
+case.
+
 ## Functions
 
 ```glass

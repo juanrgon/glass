@@ -959,6 +959,9 @@ func (p *parser) matchExpr() Expr {
 	for !p.is("}") {
 		armPos := p.peek().Pos
 		arm := MatchArm{Pat: p.pattern(), Pos: armPos}
+		if p.accept("if") {
+			arm.Guard = p.expr()
+		}
 		if p.accept("because") {
 			arm.Because = plainString(p.expectKind(String))
 		}
@@ -995,6 +998,21 @@ func (p *parser) pattern() Pattern {
 			b := &BindPat{Name: t.Text}
 			b.P = t.Pos
 			return b
+		}
+		if p.is("(") && p.peekAt(1).Kind == Ident && p.peekAt(2).Text == ":" {
+			rp := &RecordPat{Name: t.Text}
+			rp.P = t.Pos
+			p.next()
+			for !p.is(")") {
+				f := p.ident()
+				p.expect(":")
+				rp.Fields = append(rp.Fields, FieldPat{Name: f.Text, Pat: p.pattern(), Pos: f.Pos})
+				if !p.accept(",") {
+					break
+				}
+			}
+			p.expect(")")
+			return rp
 		}
 		vp := &VariantPat{Name: t.Text}
 		vp.P = t.Pos
