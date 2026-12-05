@@ -1,0 +1,1132 @@
+// Checking calls to built-in functions.
+
+use ast.{Pos, Expr, ECall, Effect, expr_pos}
+use types.{Ty, FnTy, Named, t_int, t_dec, t_str, t_bool, t_unit, ty_str, fn_str, effects_str, is_invalid, is_basic, is_num, has_fn, inst_named, assignable}
+use checker.{Checker, report, prelude_type, use_effect}
+use exprs.{ParamSpec, expr, arg_type, mut_arg, mut_overlap}
+use paths.{clean_path}
+
+// BuiltinSpec describes a built-in function: its parameter names, for
+// messages, where "mut x" marks one it changes, and a line for the docs.
+type BuiltinSpec {
+    params: List[Str]
+    doc: Str
+}
+
+const builtin_specs = [
+    "print": BuiltinSpec(params: ["x"], doc: "write a line to the console (uses console)"),
+    "stdin": BuiltinSpec(params: [], doc: "read all of standard input (uses console)"),
+    "len": BuiltinSpec(params: ["x"], doc: "length of a List, Map or Str"),
+    "keys": BuiltinSpec(params: ["m"], doc: "the keys of a Map, in the order they were added"),
+    "values": BuiltinSpec(
+        params: ["m"],
+        doc: "the values of a Map, in the order their keys were added",
+    ),
+    "entries": BuiltinSpec(
+        params: ["m"],
+        doc: "the (key, value) pairs of a Map, in the order the keys were added",
+    ),
+    "enumerate": BuiltinSpec(
+        params: ["xs"],
+        doc: "the (index, item) pairs of a List, starting at 0",
+    ),
+    "zip": BuiltinSpec(
+        params: ["xs", "ys"],
+        doc: "pairs of items at the same place in two lists; the lists must be the same length",
+    ),
+    "get": BuiltinSpec(
+        params: ["m", "key"],
+        doc: "Option.Some(value) for key, or Option.None if the Map does not have it",
+    ),
+    "remove": BuiltinSpec(
+        params: ["mut m", "key"],
+        doc: "take key and its value out of a Map; does nothing if the key is not there",
+    ),
+    "push": BuiltinSpec(params: ["mut xs", "x"], doc: "add x to the end of xs"),
+    "sort": BuiltinSpec(params: ["mut xs"], doc: "sort xs in place, smallest first"),
+    "sort_by": BuiltinSpec(
+        params: ["mut xs", "key"],
+        doc: "sort xs in place by key(item), smallest first; ties keep their order",
+    ),
+    "reverse": BuiltinSpec(params: ["xs"], doc: "a new list in the opposite order"),
+    "map": BuiltinSpec(params: ["xs", "f"], doc: "a new list with f applied to each item"),
+    "filter": BuiltinSpec(
+        params: ["xs", "keep"],
+        doc: "a new list with only the items where keep is true",
+    ),
+    "fold": BuiltinSpec(
+        params: ["xs", "start", "f"],
+        doc: "combine the items into one value, starting from start",
+    ),
+    "sum": BuiltinSpec(params: ["xs"], doc: "add up a list of numbers"),
+    "contains": BuiltinSpec(
+        params: ["xs", "x"],
+        doc: "whether a List has an item, a Map has a key, or a Str has a piece of text",
+    ),
+    "any": BuiltinSpec(params: ["xs", "keep"], doc: "whether keep is true for at least one item"),
+    "all": BuiltinSpec(
+        params: ["xs", "keep"],
+        doc: "whether keep is true for every item; true for an empty list",
+    ),
+    "find": BuiltinSpec(
+        params: ["xs", "keep"],
+        doc: "Option.Some(the first item where keep is true), or Option.None",
+    ),
+    "index_of": BuiltinSpec(
+        params: ["xs", "x"],
+        doc: "Option.Some(the place of the first x in a List, or of a piece of text in a Str), or Option.None",
+    ),
+    "slice": BuiltinSpec(
+        params: ["xs", "lo", "hi"],
+        doc: "the items (or characters of a Str) from lo up to but not including hi",
+    ),
+    "insert": BuiltinSpec(
+        params: ["mut xs", "i", "x"],
+        doc: "put x at place i in xs, moving later items along",
+    ),
+    "remove_at": BuiltinSpec(
+        params: ["mut xs", "i"],
+        doc: "take the item at place i out of xs and return it",
+    ),
+    "pop": BuiltinSpec(
+        params: ["mut xs"],
+        doc: "take the last item out of xs: Option.Some(item), or Option.None if xs is empty",
+    ),
+    "fill": BuiltinSpec(params: ["n", "x"], doc: "a list of n copies of x"),
+    "unique": BuiltinSpec(
+        params: ["xs"],
+        doc: "a new list without repeats, keeping the first of each",
+    ),
+    "flatten": BuiltinSpec(params: ["xss"], doc: "join a list of lists into one list"),
+    "pow": BuiltinSpec(
+        params: ["base", "exp"],
+        doc: "base multiplied by itself exp times; both are plain Ints",
+    ),
+    "get_or": BuiltinSpec(
+        params: ["opt", "fallback"],
+        doc: "the value inside Option.Some, or fallback for Option.None",
+    ),
+    "is_some": BuiltinSpec(params: ["opt"], doc: "whether an Option holds a value"),
+    "is_none": BuiltinSpec(params: ["opt"], doc: "whether an Option is empty"),
+    "starts_with": BuiltinSpec(params: ["s", "prefix"], doc: "whether s begins with prefix"),
+    "ends_with": BuiltinSpec(params: ["s", "suffix"], doc: "whether s ends with suffix"),
+    "replace": BuiltinSpec(
+        params: ["s", "old", "new"],
+        doc: "s with every old changed to new; old cannot be empty",
+    ),
+    "pad_left": BuiltinSpec(
+        params: ["s", "width"],
+        doc: "s with spaces added in front until it is width characters long",
+    ),
+    "pad_right": BuiltinSpec(
+        params: ["s", "width"],
+        doc: "s with spaces added after it until it is width characters long",
+    ),
+    "split": BuiltinSpec(params: ["s", "sep"], doc: "split s at each sep"),
+    "join": BuiltinSpec(params: ["xs", "sep"], doc: "join a list of Str with sep between them"),
+    "trim": BuiltinSpec(params: ["s"], doc: "remove spaces from both ends"),
+    "upper": BuiltinSpec(params: ["s"], doc: "upper case"),
+    "lower": BuiltinSpec(params: ["s"], doc: "lower case"),
+    "lines": BuiltinSpec(params: ["s"], doc: "split text into lines"),
+    "chars": BuiltinSpec(params: ["s"], doc: "split text into single characters"),
+    "char_code": BuiltinSpec(params: ["c"], doc: "the Unicode number of a single character"),
+    "from_char_code": BuiltinSpec(params: ["n"], doc: "the character with Unicode number n"),
+    "is_letter": BuiltinSpec(params: ["c"], doc: "whether a single character is a letter"),
+    "is_digit": BuiltinSpec(params: ["c"], doc: "whether a single character is a digit"),
+    "is_upper": BuiltinSpec(
+        params: ["c"],
+        doc: "whether a single character is an upper case letter",
+    ),
+    "sha256": BuiltinSpec(params: ["s"], doc: "the SHA-256 hash of s, as 64 hex digits"),
+    "repeat": BuiltinSpec(params: ["s", "n"], doc: "s repeated n times"),
+    "parse_int": BuiltinSpec(params: ["s"], doc: "read an Int from text"),
+    "parse_dec": BuiltinSpec(params: ["s"], doc: "read a Dec from text"),
+    "str": BuiltinSpec(params: ["x"], doc: "turn any value into text"),
+    "dec": BuiltinSpec(params: ["x"], doc: "turn an Int into a Dec, keeping its unit"),
+    "round": BuiltinSpec(
+        params: ["x"],
+        doc: "round a Dec to the nearest Int (halves round away from zero)",
+    ),
+    "floor": BuiltinSpec(params: ["x"], doc: "round a Dec down to an Int"),
+    "div": BuiltinSpec(
+        params: ["a", "b"],
+        doc: "divide two Ints, rounding down; div(5usd, 1usd) drops the unit",
+    ),
+    "abs": BuiltinSpec(params: ["x"], doc: "absolute value"),
+    "min": BuiltinSpec(params: ["a", "b"], doc: "the smaller of two values"),
+    "max": BuiltinSpec(params: ["a", "b"], doc: "the larger of two values"),
+    "now": BuiltinSpec(params: [], doc: "milliseconds since 1970 (uses clock)"),
+    "random": BuiltinSpec(
+        params: ["lo", "hi"],
+        doc: "a random Int from lo up to but not including hi (uses random)",
+    ),
+    "env": BuiltinSpec(
+        params: ["name"],
+        doc: "Option.Some(value) of an environment variable, or Option.None if it is not set (uses env)",
+    ),
+    "read_file": BuiltinSpec(params: ["path"], doc: "read a file (uses fs.read)"),
+    "write_file": BuiltinSpec(params: ["path", "text"], doc: "write a file (uses fs.write)"),
+    "list_dir": BuiltinSpec(params: ["path"], doc: "the names in a folder, sorted (uses fs.read)"),
+    "is_dir": BuiltinSpec(params: ["path"], doc: "whether path is a folder (uses fs.read)"),
+    "make_dir": BuiltinSpec(
+        params: ["path"],
+        doc: "make a folder and any folders above it that are missing (uses fs.write)",
+    ),
+    "remove_path": BuiltinSpec(
+        params: ["path"],
+        doc: "remove a file, or a folder and everything in it (uses fs.write)",
+    ),
+    "make_temp_dir": BuiltinSpec(
+        params: ["path"],
+        doc: "make a new empty folder inside path and return its path (uses fs.write)",
+    ),
+    "rename_path": BuiltinSpec(params: ["from", "to"], doc: "move a file or folder (uses fs.write)"),
+    "exec": BuiltinSpec(
+        params: ["cmd", "args", "env"],
+        doc: "run a program and wait for it, with extra environment variables; gives its exit code and output (uses proc)",
+    ),
+    "exec_live": BuiltinSpec(
+        params: ["cmd", "args"],
+        doc: "run a program with this program's input and output, and give its exit code (uses proc)",
+    ),
+    "eprint": BuiltinSpec(params: ["x"], doc: "write a line to standard error (uses console)"),
+    "http_get": BuiltinSpec(params: ["url"], doc: "fetch a URL (uses net)"),
+    "db_get": BuiltinSpec(
+        params: ["table", "key"],
+        doc: "read a value from the database (uses db.read)",
+    ),
+    "db_put": BuiltinSpec(
+        params: ["table", "key", "value"],
+        doc: "store a value in the database (uses db.write)",
+    ),
+    "db_keys": BuiltinSpec(params: ["table"], doc: "all keys in a table, sorted (uses db.read)"),
+    "panic": BuiltinSpec(params: ["message"], doc: "stop the program with a message"),
+]
+
+// is_builtin says whether name is a built-in function.
+fn is_builtin(name: Str) -> Bool {
+    contains(builtin_specs, name)
+}
+
+fn builtin_params(name: Str) -> List[Str] {
+    match get(builtin_specs, name) {
+        Some(b) => b.params
+        None => []
+    }
+}
+
+// builtin_docs gives one line per built-in function, for docs.
+fn builtin_docs() -> List[Str] {
+    var out: List[Str] = []
+    let sep = ", "
+    for (name, b) in entries(builtin_specs) {
+        push(mut out, "{name}({join(b.params, sep)}): {b.doc}")
+    }
+    sort(mut out)
+    out
+}
+
+fn call_builtin(mut c: Checker, e: ECall, name: Str, want: Ty) -> Ty {
+    let params = builtin_params(name)
+    if len(e.args) != len(params) {
+        report(mut c, e.pos, "", "{name} takes {len(params)} argument(s), but got {len(e.args)}")
+        for a in e.args {
+            let _ = expr(mut c, a.value, Ty.Unknown)
+        }
+        return Ty.Invalid
+    }
+    mut_overlap(mut c, e.args)
+    var args: List[Expr] = []
+    for (i, a) in enumerate(e.args) {
+        if a.name != "" {
+            report(mut c, expr_pos(a.value), "", "{name} does not take named arguments")
+        }
+        let raw = params[i]
+        let is_mut = raw.starts_with("mut ")
+        var pname = raw
+        if is_mut {
+            pname = slice(raw, 4, len(raw))
+        }
+        mut_arg(mut c, a, ParamSpec(name: pname, ty: Ty.Unknown, is_mut: is_mut), name)
+        push(mut args, a.value)
+    }
+    check_builtin(mut c, e, name, args, want)
+}
+
+// ---- helpers ----
+
+fn value(mut c: Checker, e: Expr) -> Ty {
+    expr(mut c, e, Ty.Unknown)
+}
+
+fn skip(mut c: Checker, e: Expr) {
+    let _ = expr(mut c, e, Ty.Unknown)
+}
+
+fn eff(name: Str, arg: Str) -> Effect {
+    Effect(name: name, arg: arg, pos: Pos(line: 0, col: 0))
+}
+
+fn use_fx(mut c: Checker, e: ECall, name: Str, arg: Str, via: Str) {
+    use_effect(mut c, eff(name, arg), e.pos, via)
+}
+
+fn prelude_named(c: Checker, name: Str) -> Named {
+    match prelude_type(c, name) {
+        EnumOf(n) => n
+        RecordOf(n) => n
+        _ because "the prelude only declares records and enums" => panic(
+            "missing prelude type " + name,
+        )
+    }
+}
+
+// option is Option[t].
+fn option(c: Checker, t: Ty) -> Ty {
+    Ty.EnumOf(inst_named(prelude_named(c, "Option"), [t]))
+}
+
+fn io_result(c: Checker, ok_t: Ty) -> Ty {
+    Ty.ResultOf(ok_t, prelude_type(c, "IoError"))
+}
+
+fn any_value(mut c: Checker, e: Expr) {
+    let t = value(mut c, e)
+    match t {
+        FnOf(_) => report(mut c, expr_pos(e), "", "a function cannot be printed")
+        _ because "every other value can be printed" => ()
+    }
+}
+
+// list_arg checks that e is a list and gives its item type.
+fn list_arg(mut c: Checker, e: Expr, fname: Str) -> Option[Ty] {
+    let t = value(mut c, e)
+    match t {
+        ListOf(el) => {
+            if is_unknown(el) {
+                return Option.Some(Ty.Invalid)
+            }
+            Option.Some(el)
+        }
+        _ because "only lists are lists" => {
+            if not is_invalid(t) {
+                report(mut c, expr_pos(e), "", "{fname} needs a List, not {ty_str(t)}")
+            }
+            Option.None
+        }
+    }
+}
+
+// map_arg checks that e is a map and gives its key and value types.
+fn map_arg(mut c: Checker, e: Expr, fname: Str) -> Option[(Ty, Ty)] {
+    let t = value(mut c, e)
+    match t {
+        MapOf(k, v) => {
+            var kt = k
+            var vt = v
+            if is_unknown(kt) {
+                kt = Ty.Invalid
+            }
+            if is_unknown(vt) {
+                vt = Ty.Invalid
+            }
+            Option.Some((kt, vt))
+        }
+        _ because "only maps are maps" => {
+            if not is_invalid(t) {
+                report(mut c, expr_pos(e), "", "{fname} needs a Map, not {ty_str(t)}")
+            }
+            Option.None
+        }
+    }
+}
+
+fn is_unknown(t: Ty) -> Bool {
+    match t {
+        Unknown => true
+        _ because "every other type is known" => false
+    }
+}
+
+// fn_arg checks that e is a function without effects that takes params
+// and, when ret is known, gives ret.
+fn fn_arg(mut c: Checker, e: Expr, params: List[Ty], ret: Ty, fname: Str) -> Option[FnTy] {
+    let muts: List[Bool] = []
+    let effects: List[Effect] = []
+    let want = FnTy(params: params, muts: muts, ret: ret, effects: effects)
+    let t = expr(mut c, e, Ty.FnOf(want))
+    let f = match t {
+        FnOf(x) => x
+        _ because "only a function is a function" => {
+            if not is_invalid(t) {
+                report(mut c, expr_pos(e), "", "{fname} needs a function, not {ty_str(t)}")
+            }
+            return Option.None
+        }
+    }
+    var shape_ok = len(f.params) == len(params)
+    if shape_ok {
+        for (i, p) in enumerate(params) {
+            if not assignable(p, f.params[i]) {
+                shape_ok = false
+            }
+        }
+    }
+    if shape_ok and not is_unknown(ret) and not assignable(f.ret, ret) {
+        shape_ok = false
+    }
+    if not shape_ok {
+        var w = want
+        if is_unknown(ret) {
+            w = want with (ret: Ty.Basic("T", ""))
+        }
+        report(mut c, expr_pos(e), "", "{fname} needs a function like {fn_str(w)}, not {fn_str(f)}")
+        return Option.None
+    }
+    if len(f.effects) > 0 {
+        // Built-ins run the function out of sight, so its effects would not
+        // show at the call.
+        let what = match e {
+            Name(n) => n.name
+            _ because "other functions have no name" => "this function"
+        }
+        report(
+            mut c,
+            expr_pos(e),
+            "use a for loop, so the effect shows in the function that runs it",
+            "{fname} only takes functions without effects, but {what} uses {effects_str(f.effects)}",
+        )
+        return Option.None
+    }
+    Option.Some(f)
+}
+
+// option_arg checks that e is an Option and gives the type it holds, when
+// that is known.
+fn option_arg(mut c: Checker, e: Expr, fname: Str) -> Option[Ty] {
+    let t = value(mut c, e)
+    let opt = prelude_named(c, "Option")
+    match t {
+        EnumOf(en) => if en.inst and en.decl == opt.decl {
+            if len(en.args) == 1 and not is_unknown(en.args[0]) and not is_invalid(en.args[0]) {
+                return Option.Some(en.args[0])
+            }
+            return Option.None
+        }
+        _ because "other types are checked below" => ()
+    }
+    if not is_invalid(t) {
+        report(mut c, expr_pos(e), "", "{fname} needs an Option, not {ty_str(t)}")
+    }
+    Option.None
+}
+
+// comparable_elem reports an error when the items of a list cannot be
+// compared with ==.
+fn comparable_elem(mut c: Checker, e: Expr, el: Ty, fname: Str) {
+    if has_fn(el) {
+        report(
+            mut c,
+            expr_pos(e),
+            "",
+            "{fname} compares items with ==, but functions cannot be compared",
+        )
+    }
+}
+
+fn clean_arg(p: Str) -> Str {
+    if p == "*" {
+        return p
+    }
+    clean_path(p)
+}
+
+// literal is the text of a string literal with no {expressions}.
+fn literal(e: Expr) -> Option[Str] {
+    match e {
+        StrLit(s) => {
+            if len(s.exprs) > 0 {
+                return Option.None
+            }
+            var out = ""
+            for p in s.parts {
+                out = out + p.text
+            }
+            Option.Some(out)
+        }
+        _ because "only a string literal has fixed text" => Option.None
+    }
+}
+
+fn literal_or(e: Expr) -> Str {
+    get_or(literal(e), "*")
+}
+
+// host_of gives the host of a literal URL, or "*" when it is not known
+// until the program runs. The host is known when it sits in the fixed text
+// before any {interpolation}, as in "https://api.example.com/items/{id}".
+fn host_of(e: Expr) -> Str {
+    let s = match e {
+        StrLit(x) => x
+        _ because "only a string literal has a fixed host" => {
+            return "*"
+        }
+    }
+    var text = ""
+    var complete = true
+    for p in s.parts {
+        if p.is_expr {
+            complete = false
+            break
+        }
+        text = text + p.text
+    }
+    if not complete {
+        // The host must be followed by a / before the first {expression}.
+        match index_of(text, "://") {
+            Some(at) => if not contains(slice(text, at + 3, len(text)), "/") {
+                return "*"
+            }
+            None => {
+                return "*"
+            }
+        }
+    }
+    url_host(text)
+}
+
+fn is_scheme(s: Str) -> Bool {
+    if s == "" {
+        return false
+    }
+    for (i, ch) in enumerate(chars(s)) {
+        let fine = is_letter(ch) or i > 0 and (is_digit(ch) or ch == "+" or ch == "-" or ch == ".")
+        if not fine {
+            return false
+        }
+    }
+    true
+}
+
+// url_host is the host name of a URL, without a port, or "*" when it has
+// none, like Go's url.Parse followed by Hostname.
+fn url_host(text: Str) -> Str {
+    var rest = text
+    match index_of(rest, "://") {
+        Some(at) => {
+            if not is_scheme(slice(rest, 0, at)) {
+                return "*"
+            }
+            rest = slice(rest, at + 3, len(rest))
+        }
+        None => if rest.starts_with("//") {
+            rest = slice(rest, 2, len(rest))
+        } else {
+            return "*"
+        }
+    }
+    var end = len(rest)
+    for (i, ch) in enumerate(chars(rest)) {
+        if (ch == "/" or ch == "?" or ch == "#") and i < end {
+            end = i
+        }
+    }
+    var host = slice(rest, 0, end)
+    var at_sign = -1
+    for (i, ch) in enumerate(chars(host)) {
+        if ch == "@" {
+            at_sign = i
+        }
+    }
+    if at_sign >= 0 {
+        host = slice(host, at_sign + 1, len(host))
+    }
+    if host.starts_with("[") {
+        return match index_of(host, "]") {
+            Some(close) => slice(host, 1, close)
+            None => "*"
+        }
+    }
+    var colon = -1
+    for (i, ch) in enumerate(chars(host)) {
+        if ch == ":" {
+            colon = i
+        }
+    }
+    if colon >= 0 {
+        let port = slice(host, colon + 1, len(host))
+        if not all(chars(port), fn(ch: Str) -> Bool { is_digit(ch) }) {
+            return "*"
+        }
+        host = slice(host, 0, colon)
+    }
+    if host == "" {
+        return "*"
+    }
+    host
+}
+
+// ---- the built-in functions ----
+
+fn str_args(mut c: Checker, args: List[Expr], name: Str) {
+    let params = builtin_params(name)
+    for (i, a) in enumerate(args) {
+        arg_type(mut c, a, t_str, params[i])
+    }
+}
+
+fn predicate(mut c: Checker, args: List[Expr], name: Str) -> Option[Ty] {
+    match list_arg(mut c, args[0], name) {
+        Some(el) => {
+            let _ = fn_arg(mut c, args[1], [el], t_bool, name)
+            Option.Some(el)
+        }
+        None => {
+            skip(mut c, args[1])
+            Option.None
+        }
+    }
+}
+
+fn path_fn(mut c: Checker, e: ECall, args: List[Expr], name: Str, effect: Str) {
+    arg_type(mut c, args[0], t_str, "path")
+    use_fx(mut c, e, effect, clean_arg(literal_or(args[0])), name)
+}
+
+fn exec_args(mut c: Checker, e: ECall, args: List[Expr], name: Str) {
+    arg_type(mut c, args[0], t_str, "cmd")
+    arg_type(mut c, args[1], Ty.ListOf(t_str), "args")
+    use_fx(mut c, e, "proc", literal_or(args[0]), name)
+}
+
+fn dec_to_int(mut c: Checker, args: List[Expr], name: Str) -> Ty {
+    let t = value(mut c, args[0])
+    match t {
+        Basic(bn, u) => if bn == "Dec" {
+            return Ty.Basic("Int", u)
+        }
+        _ because "only a Dec can be rounded" => ()
+    }
+    if not is_invalid(t) {
+        report(mut c, expr_pos(args[0]), "", "{name} needs a Dec, not {ty_str(t)}")
+    }
+    Ty.Invalid
+}
+
+fn min_max(mut c: Checker, args: List[Expr], name: Str) -> Ty {
+    let t = value(mut c, args[0])
+    if not is_num(t) and not is_basic(t, "Str") and not is_invalid(t) {
+        report(mut c, expr_pos(args[0]), "", "{name} needs numbers or Str, not {ty_str(t)}")
+    }
+    arg_type(mut c, args[1], t, "b")
+    t
+}
+
+fn check_builtin(mut c: Checker, e: ECall, name: Str, a: List[Expr], want: Ty) -> Ty {
+    if name == "print" or name == "eprint" {
+        any_value(mut c, a[0])
+        use_fx(mut c, e, "console", "", name)
+        return t_unit
+    }
+    if name == "stdin" {
+        use_fx(mut c, e, "console", "", name)
+        return t_str
+    }
+    if name == "len" {
+        let t = value(mut c, a[0])
+        let fine = match t {
+            ListOf(_) => true
+            MapOf(_, _) => true
+            _ because "other types are checked below" => is_basic(t, "Str") or is_invalid(t)
+        }
+        if not fine {
+            report(mut c, expr_pos(a[0]), "", "len needs a List, Map or Str, not {ty_str(t)}")
+        }
+        return t_int
+    }
+    if name == "keys" or name == "values" or name == "entries" {
+        return match map_arg(mut c, a[0], name) {
+            Some(kv) => {
+                let (k, v) = kv
+                if name == "keys" {
+                    Ty.ListOf(k)
+                } else if name == "values" {
+                    Ty.ListOf(v)
+                } else {
+                    Ty.ListOf(Ty.TupleOf([k, v]))
+                }
+            }
+            None => Ty.Invalid
+        }
+    }
+    if name == "enumerate" {
+        return match list_arg(mut c, a[0], name) {
+            Some(el) => Ty.ListOf(Ty.TupleOf([t_int, el]))
+            None => Ty.Invalid
+        }
+    }
+    if name == "zip" {
+        let xt = list_arg(mut c, a[0], name)
+        let yt = list_arg(mut c, a[1], name)
+        return match (xt, yt) {
+            (Some(x), Some(y)) => Ty.ListOf(Ty.TupleOf([x, y]))
+            _ because "both arguments must be lists" => Ty.Invalid
+        }
+    }
+    if name == "get" {
+        return match map_arg(mut c, a[0], name) {
+            Some(kv) => {
+                let (k, v) = kv
+                arg_type(mut c, a[1], k, "the key for get")
+                option(c, v)
+            }
+            None => {
+                skip(mut c, a[1])
+                Ty.Invalid
+            }
+        }
+    }
+    if name == "remove" {
+        match map_arg(mut c, a[0], name) {
+            Some(kv) => {
+                let (k, _) = kv
+                arg_type(mut c, a[1], k, "the key for remove")
+            }
+            None => skip(mut c, a[1])
+        }
+        return t_unit
+    }
+    if name == "push" {
+        match list_arg(mut c, a[0], name) {
+            Some(el) => arg_type(mut c, a[1], el, "the item for push")
+            None => skip(mut c, a[1])
+        }
+        return t_unit
+    }
+    if name == "sort" {
+        match list_arg(mut c, a[0], name) {
+            Some(el) => if not is_num(el) and not is_basic(el, "Str") and not is_invalid(el) {
+                report(
+                    mut c,
+                    expr_pos(a[0]),
+                    "",
+                    "sort works on lists of Int, Dec or Str, not {ty_str(Ty.ListOf(el))}",
+                )
+            }
+            None => ()
+        }
+        return t_unit
+    }
+    if name == "sort_by" {
+        match list_arg(mut c, a[0], name) {
+            Some(el) => match fn_arg(mut c, a[1], [el], Ty.Unknown, name) {
+                Some(f) => if not is_num(f.ret) and not is_basic(f.ret, "Str") and not is_invalid(
+                    f.ret,
+                ) {
+                    report(
+                        mut c,
+                        expr_pos(a[1]),
+                        "",
+                        "sort_by needs a key of Int, Dec or Str, not {ty_str(f.ret)}",
+                    )
+                }
+                None => ()
+            }
+            None => skip(mut c, a[1])
+        }
+        return t_unit
+    }
+    if name == "reverse" {
+        return match list_arg(mut c, a[0], name) {
+            Some(el) => Ty.ListOf(el)
+            None => Ty.Invalid
+        }
+    }
+    if name == "map" {
+        return match list_arg(mut c, a[0], name) {
+            Some(el) => match fn_arg(mut c, a[1], [el], Ty.Unknown, name) {
+                Some(f) => Ty.ListOf(f.ret)
+                None => Ty.Invalid
+            }
+            None => {
+                skip(mut c, a[1])
+                Ty.Invalid
+            }
+        }
+    }
+    if name == "filter" {
+        return match predicate(mut c, a, name) {
+            Some(el) => Ty.ListOf(el)
+            None => Ty.Invalid
+        }
+    }
+    if name == "fold" {
+        let lt = list_arg(mut c, a[0], name)
+        let st = value(mut c, a[1])
+        match lt {
+            Some(el) => {
+                let _ = fn_arg(mut c, a[2], [st, el], st, name)
+            }
+            None => skip(mut c, a[2])
+        }
+        return st
+    }
+    if name == "sum" {
+        return match list_arg(mut c, a[0], name) {
+            Some(el) => if not is_num(el) and not is_invalid(el) {
+                report(
+                    mut c,
+                    expr_pos(a[0]),
+                    "",
+                    "sum needs a list of Int or Dec, not {ty_str(Ty.ListOf(el))}",
+                )
+                Ty.Invalid
+            } else {
+                el
+            }
+            None => Ty.Invalid
+        }
+    }
+    if name == "contains" {
+        let t = value(mut c, a[0])
+        match t {
+            ListOf(el) => arg_type(mut c, a[1], el, "the item for contains")
+            MapOf(k, _) => arg_type(mut c, a[1], k, "the key for contains")
+            _ because "other types are checked below" => if is_basic(t, "Str") {
+                arg_type(mut c, a[1], t_str, "the text for contains")
+            } else if not is_invalid(t) {
+                report(
+                    mut c,
+                    expr_pos(a[0]),
+                    "",
+                    "contains needs a List, Map or Str, not {ty_str(t)}",
+                )
+            }
+        }
+        return t_bool
+    }
+    if name == "any" or name == "all" {
+        let _ = predicate(mut c, a, name)
+        return t_bool
+    }
+    if name == "find" {
+        return match predicate(mut c, a, name) {
+            Some(el) => option(c, el)
+            None => Ty.Invalid
+        }
+    }
+    if name == "index_of" {
+        let t = value(mut c, a[0])
+        match t {
+            ListOf(el) => if is_unknown(el) {
+                skip(mut c, a[1])
+            } else {
+                arg_type(mut c, a[1], el, "the item for index_of")
+                comparable_elem(mut c, a[0], el, name)
+            }
+            _ because "other types are checked below" => if is_basic(t, "Str") {
+                arg_type(mut c, a[1], t_str, "the text for index_of")
+            } else {
+                if not is_invalid(t) {
+                    report(
+                        mut c,
+                        expr_pos(a[0]),
+                        "",
+                        "index_of needs a List or Str, not {ty_str(t)}",
+                    )
+                }
+                skip(mut c, a[1])
+            }
+        }
+        return option(c, t_int)
+    }
+    if name == "slice" {
+        let t = value(mut c, a[0])
+        arg_type(mut c, a[1], t_int, "lo")
+        arg_type(mut c, a[2], t_int, "hi")
+        let fine = match t {
+            ListOf(_) => true
+            _ because "other types are checked below" => is_basic(t, "Str") or is_invalid(t)
+        }
+        if fine {
+            return t
+        }
+        report(mut c, expr_pos(a[0]), "", "slice needs a List or Str, not {ty_str(t)}")
+        return Ty.Invalid
+    }
+    if name == "insert" {
+        let lt = list_arg(mut c, a[0], name)
+        arg_type(mut c, a[1], t_int, "i")
+        match lt {
+            Some(el) => arg_type(mut c, a[2], el, "the item for insert")
+            None => skip(mut c, a[2])
+        }
+        return t_unit
+    }
+    if name == "remove_at" {
+        let lt = list_arg(mut c, a[0], name)
+        arg_type(mut c, a[1], t_int, "i")
+        return get_or(lt, Ty.Invalid)
+    }
+    if name == "pop" {
+        return match list_arg(mut c, a[0], name) {
+            Some(el) => option(c, el)
+            None => Ty.Invalid
+        }
+    }
+    if name == "fill" {
+        arg_type(mut c, a[0], t_int, "n")
+        let t = value(mut c, a[1])
+        match t {
+            FnOf(_) => {
+                report(mut c, expr_pos(a[1]), "", "fill cannot make a list of functions")
+                return Ty.Invalid
+            }
+            _ because "any other value can be copied" => ()
+        }
+        return Ty.ListOf(t)
+    }
+    if name == "unique" {
+        return match list_arg(mut c, a[0], name) {
+            Some(el) => {
+                comparable_elem(mut c, a[0], el, name)
+                if is_invalid(el) {
+                    // An empty [] takes its type from where it goes.
+                    Ty.ListOf(Ty.Unknown)
+                } else {
+                    Ty.ListOf(el)
+                }
+            }
+            None => Ty.Invalid
+        }
+    }
+    if name == "flatten" {
+        return match list_arg(mut c, a[0], name) {
+            Some(el) => match el {
+                ListOf(inner) => Ty.ListOf(inner)
+                Invalid => Ty.ListOf(Ty.Unknown)
+                _ because "only a list of lists can be flattened" => {
+                    report(
+                        mut c,
+                        expr_pos(a[0]),
+                        "",
+                        "flatten needs a list of lists, not {ty_str(Ty.ListOf(el))}",
+                    )
+                    Ty.Invalid
+                }
+            }
+            None => Ty.Invalid
+        }
+    }
+    if name == "pow" {
+        arg_type(mut c, a[0], t_int, "base")
+        arg_type(mut c, a[1], t_int, "exp")
+        return t_int
+    }
+    if name == "get_or" {
+        return match option_arg(mut c, a[0], name) {
+            Some(el) => {
+                arg_type(mut c, a[1], el, "the fallback for get_or")
+                el
+            }
+            None => expr(mut c, a[1], want)
+        }
+    }
+    if name == "is_some" or name == "is_none" {
+        let _ = option_arg(mut c, a[0], name)
+        return t_bool
+    }
+    if contains(["starts_with", "ends_with", "is_letter", "is_digit", "is_upper"], name) {
+        str_args(mut c, a, name)
+        return t_bool
+    }
+    if contains(["replace", "trim", "upper", "lower", "sha256"], name) {
+        str_args(mut c, a, name)
+        return t_str
+    }
+    if contains(["split", "lines", "chars"], name) {
+        str_args(mut c, a, name)
+        return Ty.ListOf(t_str)
+    }
+    if name == "char_code" {
+        str_args(mut c, a, name)
+        return t_int
+    }
+    if name == "pad_left" or name == "pad_right" {
+        arg_type(mut c, a[0], t_str, "s")
+        arg_type(mut c, a[1], t_int, "width")
+        return t_str
+    }
+    if name == "join" {
+        arg_type(mut c, a[0], Ty.ListOf(t_str), "xs")
+        arg_type(mut c, a[1], t_str, "sep")
+        return t_str
+    }
+    if name == "repeat" {
+        arg_type(mut c, a[0], t_str, "s")
+        arg_type(mut c, a[1], t_int, "n")
+        return t_str
+    }
+    if name == "from_char_code" {
+        arg_type(mut c, a[0], t_int, "n")
+        return t_str
+    }
+    if name == "parse_int" or name == "parse_dec" {
+        arg_type(mut c, a[0], t_str, "s")
+        var ok_t = t_int
+        if name == "parse_dec" {
+            ok_t = t_dec
+        }
+        return Ty.ResultOf(ok_t, prelude_type(c, "ParseError"))
+    }
+    if name == "str" {
+        any_value(mut c, a[0])
+        return t_str
+    }
+    if name == "dec" {
+        let t = value(mut c, a[0])
+        match t {
+            Basic(bn, u) => if bn == "Int" {
+                return Ty.Basic("Dec", u)
+            }
+            _ because "only an Int becomes a Dec" => ()
+        }
+        if not is_invalid(t) {
+            report(mut c, expr_pos(a[0]), "", "dec needs an Int, not {ty_str(t)}")
+        }
+        return Ty.Invalid
+    }
+    if name == "round" or name == "floor" {
+        return dec_to_int(mut c, a, name)
+    }
+    if name == "div" {
+        let t = value(mut c, a[0])
+        let unit_name = match t {
+            Basic(bn, u) => if bn == "Int" { Option.Some(u) } else { Option.None }
+            _ because "only an Int can be divided with div" => Option.None
+        }
+        let u = match unit_name {
+            Some(x) => x
+            None => {
+                if not is_invalid(t) {
+                    report(mut c, expr_pos(a[0]), "", "div needs an Int, not {ty_str(t)}")
+                }
+                skip(mut c, a[1])
+                return Ty.Invalid
+            }
+        }
+        let bt = value(mut c, a[1])
+        match bt {
+            Basic(dn, du) => if dn == "Int" and u != "" and du == u {
+                // div(5usd, 1usd) drops the unit.
+                return t_int
+            }
+            _ because "other divisors are checked below" => ()
+        }
+        if not assignable(bt, t_int) {
+            report(
+                mut c,
+                expr_pos(a[1]),
+                "",
+                "div needs a plain Int or a {ty_str(t)} divisor, not {ty_str(bt)}",
+            )
+        }
+        return t
+    }
+    if name == "abs" {
+        let t = value(mut c, a[0])
+        if not is_num(t) and not is_invalid(t) {
+            report(mut c, expr_pos(a[0]), "", "abs needs a number, not {ty_str(t)}")
+        }
+        return t
+    }
+    if name == "min" or name == "max" {
+        return min_max(mut c, a, name)
+    }
+    if name == "now" {
+        use_fx(mut c, e, "clock", "", name)
+        return t_int
+    }
+    if name == "random" {
+        arg_type(mut c, a[0], t_int, "lo")
+        arg_type(mut c, a[1], t_int, "hi")
+        use_fx(mut c, e, "random", "", name)
+        return t_int
+    }
+    if name == "env" {
+        arg_type(mut c, a[0], t_str, "name")
+        use_fx(mut c, e, "env", literal_or(a[0]), name)
+        return option(c, t_str)
+    }
+    if name == "read_file" {
+        arg_type(mut c, a[0], t_str, "path")
+        use_fx(mut c, e, "fs.read", clean_arg(literal_or(a[0])), name)
+        return io_result(c, t_str)
+    }
+    if name == "write_file" {
+        arg_type(mut c, a[0], t_str, "path")
+        arg_type(mut c, a[1], t_str, "text")
+        use_fx(mut c, e, "fs.write", clean_arg(literal_or(a[0])), name)
+        return io_result(c, t_unit)
+    }
+    if name == "list_dir" {
+        path_fn(mut c, e, a, name, "fs.read")
+        return io_result(c, Ty.ListOf(t_str))
+    }
+    if name == "is_dir" {
+        path_fn(mut c, e, a, name, "fs.read")
+        return t_bool
+    }
+    if name == "make_dir" or name == "remove_path" {
+        path_fn(mut c, e, a, name, "fs.write")
+        return io_result(c, t_unit)
+    }
+    if name == "make_temp_dir" {
+        path_fn(mut c, e, a, name, "fs.write")
+        return io_result(c, t_str)
+    }
+    if name == "rename_path" {
+        arg_type(mut c, a[0], t_str, "from")
+        arg_type(mut c, a[1], t_str, "to")
+        use_fx(mut c, e, "fs.write", clean_arg(literal_or(a[0])), name)
+        use_fx(mut c, e, "fs.write", clean_arg(literal_or(a[1])), name)
+        return io_result(c, t_unit)
+    }
+    if name == "exec" {
+        exec_args(mut c, e, a, name)
+        arg_type(mut c, a[2], Ty.MapOf(t_str, t_str), "env")
+        return Ty.ResultOf(prelude_type(c, "ProcOutput"), prelude_type(c, "ProcError"))
+    }
+    if name == "exec_live" {
+        exec_args(mut c, e, a, name)
+        return Ty.ResultOf(t_int, prelude_type(c, "ProcError"))
+    }
+    if name == "http_get" {
+        arg_type(mut c, a[0], t_str, "url")
+        use_fx(mut c, e, "net", host_of(a[0]), name)
+        return Ty.ResultOf(t_str, prelude_type(c, "NetError"))
+    }
+    if name == "db_get" {
+        arg_type(mut c, a[0], t_str, "table")
+        arg_type(mut c, a[1], t_str, "key")
+        use_fx(mut c, e, "db.read", literal_or(a[0]), name)
+        return Ty.ResultOf(t_str, prelude_type(c, "DbError"))
+    }
+    if name == "db_put" {
+        arg_type(mut c, a[0], t_str, "table")
+        arg_type(mut c, a[1], t_str, "key")
+        arg_type(mut c, a[2], t_str, "value")
+        use_fx(mut c, e, "db.write", literal_or(a[0]), name)
+        return t_unit
+    }
+    if name == "db_keys" {
+        arg_type(mut c, a[0], t_str, "table")
+        use_fx(mut c, e, "db.read", literal_or(a[0]), name)
+        return Ty.ListOf(t_str)
+    }
+    if name == "panic" {
+        arg_type(mut c, a[0], t_str, "message")
+        return Ty.Never
+    }
+    panic("no checker for built-in " + name)
+}

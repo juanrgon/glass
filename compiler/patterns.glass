@@ -1,0 +1,525 @@
+// Checking match expressions and patterns, and finding missing cases.
+
+use ast.{Pos, Expr, EMatch, Pattern, PVariant, FieldPat, pattern_pos, expr_pos}
+use types.{Ty, Named, ty_str, is_invalid, assignable, merge, record_field, record_fields, enum_variants, enum_variant}
+use checker.{Checker, report, push_scope, pop_scope, define, cond}
+use exprs.{expr}
+
+// CtorKind says how to recognize a pattern for one constructor.
+enum CtorKind {
+    VariantK(Str)
+    ResultK(Str)
+    TupleK(Int)
+    RecordK(Str, List[Str])
+    BoolK(Bool)
+}
+
+// Ctor is one way to build a value: an enum variant, ok or err, true or
+// false, or the single shape of a tuple or record.
+type Ctor {
+    kind: CtorKind
+    payload: List[Ty]
+}
+
+fn wild() -> Pattern {
+    Pattern.Wild(Pos(line: 0, col: 0))
+}
+
+fn match_expr(mut c: Checker, e: EMatch, want: Ty) -> Ty {
+    let xt = expr(mut c, e.x, Ty.Unknown)
+    var result = Ty.Unknown
+    var pats: List[Pattern] = []
+    for arm in e.arms {
+        push_scope(mut c)
+        pattern(mut c, arm.pat, xt)
+        match arm.guard {
+            Some(g) => cond(mut c, g, "a match guard")
+            None => ()
+        }
+        if irrefutable(arm.pat) and is_none(arm.guard) {
+            let needs_reason = match xt {
+                EnumOf(_) => true
+                ResultOf(_, _) => true
+                _ because "only enums and results can grow new cases" => false
+            }
+            if needs_reason and arm.reason == "" {
+                report(
+                    mut c,
+                    arm.pos,
+                    "list the cases, or give a reason: _ because \"why\" => ...",
+                    "a catch-all arm on {ty_str(xt)} needs a reason, so a new case cannot slip by unnoticed",
+                )
+            }
+        } else if arm.reason != "" {
+            report(mut c, arm.pos, "", "because is only for catch-all arms like _")
+        }
+        var w = want
+        if is_unknown(w) {
+            w = result
+        }
+        let bt = expr(mut c, arm.body, w)
+        let (m, fits) = merge(result, bt)
+        if not fits {
+            report(
+                mut c,
+                expr_pos(arm.body),
+                "",
+                "match arms give different types: {ty_str(result)} and {ty_str(bt)}",
+            )
+        } else {
+            result = m
+        }
+        pop_scope(mut c)
+        // A guarded arm may not fit, so it covers nothing for sure.
+        if is_none(arm.guard) {
+            push(mut pats, arm.pat)
+        }
+    }
+    if not is_invalid(xt) {
+        let missing = missing_cases(c, pats, xt)
+        if len(missing) > 0 {
+            let sep = ", "
+            report(
+                mut c,
+                e.pos,
+                "add an arm for each missing case",
+                "this match does not handle: {join(missing, sep)}",
+            )
+        }
+    }
+    if is_unknown(result) {
+        return Ty.Basic("()", "")
+    }
+    result
+}
+
+fn is_unknown(t: Ty) -> Bool {
+    match t {
+        Unknown => true
+        _ because "every other type is known" => false
+    }
+}
+
+fn irrefutable(p: Pattern) -> Bool {
+    match p {
+        Wild(_) => true
+        Bind(_) => true
+        Tuple(t) => all(t.elems, fn(x: Pattern) -> Bool { irrefutable(x) })
+        Record(r) => all(r.fields, fn(f: FieldPat) -> Bool { irrefutable(f.pat) })
+        Lit(_) => false
+        Variant(_) => false
+    }
+}
+
+// pat_str writes a let or for pattern for messages, like (a, b).
+fn pat_str(p: Pattern) -> Str {
+    match p {
+        Bind(b) => b.name
+        Tuple(t) => {
+            var parts: List[Str] = []
+            for x in t.elems {
+                push(mut parts, pat_str(x))
+            }
+            let sep = ", "
+            "(" + join(parts, sep) + ")"
+        }
+        _ because "other patterns cannot appear in let or for" => "_"
+    }
+}
+
+// bind_pattern takes a value apart for let or for. Only names, _ and
+// tuples are allowed, since there is no other case to fall back to.
+fn bind_pattern(mut c: Checker, p: Pattern, t: Ty, mutable: Bool, what: Str) {
+    match p {
+        Wild(_) => ()
+        Bind(b) => define(mut c, b.name, t, mutable, b.pos)
+        Tuple(tp) => {
+            let elems = match t {
+                TupleOf(es) => if len(es) == len(tp.elems) { Option.Some(es) } else { Option.None }
+                _ because "only a tuple can be taken apart" => Option.None
+            }
+            match elems {
+                Some(es) => {
+                    for (i, x) in enumerate(tp.elems) {
+                        bind_pattern(mut c, x, es[i], mutable, what)
+                    }
+                }
+                None => {
+                    if not is_invalid(t) {
+                        report(
+                            mut c,
+                            tp.pos,
+                            "",
+                            "this pattern takes apart a tuple of {len(tp.elems)} items, but the value is {ty_str(t)}",
+                        )
+                    }
+                    for x in tp.elems {
+                        bind_pattern(mut c, x, Ty.Invalid, mutable, what)
+                    }
+                }
+            }
+        }
+        _ because "let and for have no other case to fall back to" => report(
+            mut c,
+            pattern_pos(p),
+            "use match to look at cases",
+            "{what} can only take apart tuples, not match other patterns",
+        )
+    }
+}
+
+// pattern checks p against type t and defines the names it binds.
+fn pattern(mut c: Checker, p: Pattern, t: Ty) {
+    match p {
+        Wild(_) => ()
+        Bind(b) => define(mut c, b.name, t, false, b.pos)
+        Lit(l) => {
+            let lt = expr(mut c, l.lit, t)
+            if not assignable(lt, t) {
+                report(
+                    mut c,
+                    l.pos,
+                    "",
+                    "this pattern is {ty_str(lt)} but the value is {ty_str(t)}",
+                )
+            }
+        }
+        Tuple(tp) => {
+            let elems = match t {
+                TupleOf(es) => if len(es) == len(tp.elems) { Option.Some(es) } else { Option.None }
+                _ because "only a tuple can be taken apart" => Option.None
+            }
+            match elems {
+                Some(es) => {
+                    for (i, x) in enumerate(tp.elems) {
+                        pattern(mut c, x, es[i])
+                    }
+                }
+                None => if not is_invalid(t) {
+                    report(
+                        mut c,
+                        tp.pos,
+                        "",
+                        "this pattern takes apart a tuple of {len(tp.elems)} items, but the value is {ty_str(t)}",
+                    )
+                }
+            }
+        }
+        Record(rp) => {
+            let r = match t {
+                RecordOf(n) => if n.name == rp.name { Option.Some(n) } else { Option.None }
+                _ because "only a record has fields" => Option.None
+            }
+            match r {
+                Some(n) => {
+                    var seen: Map[Str, Bool] = [:]
+                    for fp in rp.fields {
+                        let f = match record_field(c.tt, n, fp.name) {
+                            Some(x) => x
+                            None => {
+                                report(mut c, fp.pos, "", "{n.name} has no field {fp.name}")
+                                continue
+                            }
+                        }
+                        if contains(seen, fp.name) {
+                            report(mut c, fp.pos, "", "field {fp.name} is named twice")
+                            continue
+                        }
+                        seen[fp.name] = true
+                        pattern(mut c, fp.pat, f.ty)
+                    }
+                }
+                None => if not is_invalid(t) {
+                    report(
+                        mut c,
+                        rp.pos,
+                        "",
+                        "this pattern looks inside a {rp.name}, but the value is {ty_str(t)}",
+                    )
+                }
+            }
+        }
+        Variant(vp) => variant_pattern(mut c, vp, t)
+    }
+}
+
+// result_args is the argument patterns of ok or err: no arguments means
+// ok(_).
+fn result_args(vp: PVariant) -> List[Pattern] {
+    if len(vp.args) == 0 {
+        return [wild()]
+    }
+    vp.args
+}
+
+fn variant_pattern(mut c: Checker, vp: PVariant, t: Ty) {
+    var payload: List[Ty] = []
+    var args = vp.args
+    match t {
+        ResultOf(ok_t, err_t) => {
+            if vp.name == "ok" {
+                payload = [ok_t]
+            } else if vp.name == "err" {
+                payload = [err_t]
+            } else {
+                report(
+                    mut c,
+                    vp.pos,
+                    "",
+                    "a result is matched with ok(...) or err(...), not {vp.name}",
+                )
+                return
+            }
+            args = result_args(vp)
+        }
+        EnumOf(en) => {
+            if vp.name == "ok" or vp.name == "err" {
+                report(mut c, vp.pos, "", "{en.name} is an enum, not a result")
+                return
+            }
+            if vp.qual != "" and vp.qual != en.name {
+                report(mut c, vp.pos, "", "this matches a {vp.qual} but the value is a {en.name}")
+                return
+            }
+            match enum_variant(c.tt, en, vp.name) {
+                Some(v) => {
+                    payload = v.payload
+                }
+                None => {
+                    report(mut c, vp.pos, "", "{en.name} has no variant {vp.name}")
+                    return
+                }
+            }
+        }
+        Invalid => {
+            return
+        }
+        _ because "only enums and results have variants" => {
+            report(mut c, vp.pos, "", "cannot match {vp.name} against {ty_str(t)}")
+            return
+        }
+    }
+    if len(args) != len(payload) {
+        report(
+            mut c,
+            vp.pos,
+            "",
+            "{vp.name} holds {len(payload)} value(s), but the pattern has {len(args)}",
+        )
+        return
+    }
+    for (i, a) in enumerate(args) {
+        pattern(mut c, a, payload[i])
+    }
+}
+
+// missing_cases lists cases of t that pats do not cover, one per missing
+// top-level case, like Rect(_, _) or Some(false).
+fn missing_cases(c: Checker, pats: List[Pattern], t: Ty) -> List[Str] {
+    var rows: List[List[Pattern]] = []
+    for p in pats {
+        push(mut rows, [p])
+    }
+    let ks = ctors(c, t)
+    if len(ks) == 0 {
+        if is_some(uncovered(c, rows, [t])) {
+            return match t {
+                Basic(name, _) => ["_ (other " + name + " values)"]
+                _ because "other types have no name to show" => ["_"]
+            }
+        }
+        return []
+    }
+    var missing: List[Str] = []
+    for k in ks {
+        match uncovered(c, specialize(rows, k), k.payload) {
+            Some(w) => push(mut missing, show_ctor(k, w))
+            None => ()
+        }
+    }
+    missing
+}
+
+// ctors lists the constructors of t, or none when t has too many values
+// to list, like Int or Str.
+fn ctors(c: Checker, t: Ty) -> List[Ctor] {
+    match t {
+        EnumOf(en) => {
+            var out: List[Ctor] = []
+            for v in enum_variants(c.tt, en) {
+                push(mut out, Ctor(kind: CtorKind.VariantK(v.name), payload: v.payload))
+            }
+            out
+        }
+        ResultOf(ok_t, err_t) => [
+            Ctor(kind: CtorKind.ResultK("ok"), payload: [ok_t]),
+            Ctor(kind: CtorKind.ResultK("err"), payload: [err_t]),
+        ]
+
+        TupleOf(es) => [Ctor(kind: CtorKind.TupleK(len(es)), payload: es)]
+        RecordOf(r) => {
+            var names: List[Str] = []
+            var payload: List[Ty] = []
+            for f in record_fields(c.tt, r) {
+                push(mut names, f.name)
+                push(mut payload, f.ty)
+            }
+            [Ctor(kind: CtorKind.RecordK(r.name, names), payload: payload)]
+        }
+        Basic(name, _) => if name == "Bool" {
+            let none: List[Ty] = []
+            [
+                Ctor(kind: CtorKind.BoolK(true), payload: none),
+                Ctor(kind: CtorKind.BoolK(false), payload: none),
+            ]
+        } else {
+            []
+        }
+        _ because "other types have too many values to list" => []
+    }
+}
+
+// ctor_args gives the payload patterns of p when p can only match values
+// built with k.
+fn ctor_args(k: Ctor, p: Pattern) -> Option[List[Pattern]] {
+    let n = len(k.payload)
+    match (k.kind, p) {
+        (VariantK(name), Variant(vp)) => if vp.name == name and len(vp.args) == n { Option.Some(
+            vp.args,
+        ) } else { Option.None }
+        (ResultK(name), Variant(vp)) => {
+            let args = result_args(vp)
+            if vp.name == name and len(args) == n {
+                Option.Some(args)
+            } else {
+                Option.None
+            }
+        }
+        (TupleK(size), Tuple(tp)) => if len(tp.elems) == size { Option.Some(tp.elems) } else { Option.None }
+        (RecordK(name, names), Record(rp)) => {
+            if rp.name != name {
+                return Option.None
+            }
+            var args: List[Pattern] = []
+            for fname in names {
+                var a = wild()
+                for fp in rp.fields {
+                    if fp.name == fname {
+                        a = fp.pat
+                    }
+                }
+                push(mut args, a)
+            }
+            Option.Some(args)
+        }
+        (BoolK(v), Lit(lp)) => match lp.lit {
+            BoolLit(b) => if b.value == v {
+                let none: List[Pattern] = []
+                Option.Some(none)
+            } else {
+                Option.None
+            }
+            _ because "only true and false match a Bool case" => Option.None
+        }
+        _ because "a pattern of another shape cannot match this case" => Option.None
+    }
+}
+
+fn show_ctor(k: Ctor, args: List[Str]) -> Str {
+    let sep = ", "
+    match k.kind {
+        VariantK(name) => if len(args) == 0 { name } else { name + "(" + join(args, sep) + ")" }
+        ResultK(name) => if len(args) == 0 { name } else { name + "(" + join(args, sep) + ")" }
+        TupleK(_) => "(" + join(args, sep) + ")"
+        RecordK(name, names) => {
+            var parts: List[Str] = []
+            for (i, a) in enumerate(args) {
+                if a != "_" {
+                    push(mut parts, names[i] + ": " + a)
+                }
+            }
+            if len(parts) == 0 {
+                return "_"
+            }
+            name + "(" + join(parts, sep) + ")"
+        }
+        BoolK(v) => if v { "true" } else { "false" }
+    }
+}
+
+// specialize keeps the rows whose first pattern can match k, replacing
+// that pattern by the patterns for k's payload.
+fn specialize(rows: List[List[Pattern]], k: Ctor) -> List[List[Pattern]] {
+    var out: List[List[Pattern]] = []
+    for r in rows {
+        let head = r[0]
+        var args: List[Pattern] = []
+        if irrefutable(head) {
+            args = fill(len(k.payload), wild())
+        } else {
+            match ctor_args(k, head) {
+                Some(a) => {
+                    args = a
+                }
+                None => {
+                    continue
+                }
+            }
+        }
+        for x in slice(r, 1, len(r)) {
+            push(mut args, x)
+        }
+        push(mut out, args)
+    }
+    out
+}
+
+// uncovered returns one list of values, one per column of types, that no
+// row matches, written as patterns. It returns none when the rows cover
+// every value.
+fn uncovered(c: Checker, rows: List[List[Pattern]], types: List[Ty]) -> Option[List[Str]] {
+    if len(types) == 0 {
+        if len(rows) > 0 {
+            return Option.None
+        }
+        let empty: List[Str] = []
+        return Option.Some(empty)
+    }
+    if len(rows) == 0 {
+        return Option.Some(fill(len(types), "_"))
+    }
+    // Split by case only when some row looks inside this column. This also
+    // stops the walk on recursive types like Tree[T].
+    let looks_inside = any(rows, fn(r: List[Pattern]) -> Bool { not irrefutable(r[0]) })
+    var ks: List[Ctor] = []
+    if looks_inside {
+        ks = ctors(c, types[0])
+    }
+    let rest_types = slice(types, 1, len(types))
+    if len(ks) == 0 {
+        var rest: List[List[Pattern]] = []
+        for r in rows {
+            if irrefutable(r[0]) {
+                push(mut rest, slice(r, 1, len(r)))
+            }
+        }
+        return match uncovered(c, rest, rest_types) {
+            Some(w) => Option.Some(["_"] + w)
+            None => Option.None
+        }
+    }
+    for k in ks {
+        var ts = k.payload
+        for t in rest_types {
+            push(mut ts, t)
+        }
+        match uncovered(c, specialize(rows, k), ts) {
+            Some(w) => {
+                let n = len(k.payload)
+                return Option.Some([show_ctor(k, slice(w, 0, n))] + slice(w, n, len(w)))
+            }
+            None => ()
+        }
+    }
+    Option.None
+}
