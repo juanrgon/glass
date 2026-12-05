@@ -289,7 +289,7 @@ fn gpos(mut g: Gen, file: Str, p: Pos) -> Str {
     }
     let n = len(g.positions)
     g.pos_idx[k] = n
-    push(mut g.positions, "\{" + go_quote(file) + ", {p.line}, {p.col}\}")
+    push(mut g.positions, "\{File: " + go_quote(file) + ", Line: {p.line}, Col: {p.col}\}")
     "{n}"
 }
 
@@ -303,13 +303,16 @@ fn fpos(mut g: Gen, p: Pos) -> Str {
 fn add_fn(mut g: Gen, name: Str, file: Str, effects: List[Effect]) -> Int {
     var effs: List[Str] = []
     for u in effects {
-        push(mut effs, "\{" + go_quote(u.name) + ", " + go_quote(u.arg) + "\}")
+        push(mut effs, "\{Name: " + go_quote(u.name) + ", Arg: " + go_quote(u.arg) + "\}")
     }
     var used = "nil"
     if len(effs) > 0 {
         used = "[]rt.Effect\{" + join(effs, ", ") + "\}"
     }
-    push(mut g.fn_infos, "\{" + go_quote(name) + ", " + go_quote(file) + ", " + used + "\}")
+    push(
+        mut g.fn_infos,
+        "\{Name: " + go_quote(name) + ", File: " + go_quote(file) + ", Uses: " + used + "\}",
+    )
     len(g.fn_infos) - 1
 }
 

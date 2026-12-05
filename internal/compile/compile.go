@@ -137,7 +137,7 @@ func (g *gen) pos(file string, p syntax.Pos) string {
 	}
 	n := int32(len(g.positions))
 	g.posIdx[k] = n
-	g.positions = append(g.positions, fmt.Sprintf("{%s, %d, %d}", syntax.Quote(file), p.Line, p.Col))
+	g.positions = append(g.positions, fmt.Sprintf("{File: %s, Line: %d, Col: %d}", syntax.Quote(file), p.Line, p.Col))
 	return strconv.Itoa(int(n))
 }
 
@@ -145,13 +145,13 @@ func (g *gen) pos(file string, p syntax.Pos) string {
 func (g *gen) addFn(name, file string, uses []syntax.Effect) int32 {
 	var effs []string
 	for _, u := range uses {
-		effs = append(effs, fmt.Sprintf("{%s, %s}", syntax.Quote(u.Name), syntax.Quote(u.Arg)))
+		effs = append(effs, fmt.Sprintf("{Name: %s, Arg: %s}", syntax.Quote(u.Name), syntax.Quote(u.Arg)))
 	}
 	use := "nil"
 	if len(effs) > 0 {
 		use = "[]rt.Effect{" + strings.Join(effs, ", ") + "}"
 	}
-	g.fnInfos = append(g.fnInfos, fmt.Sprintf("{%s, %s, %s}", syntax.Quote(name), syntax.Quote(file), use))
+	g.fnInfos = append(g.fnInfos, fmt.Sprintf("{Name: %s, File: %s, Uses: %s}", syntax.Quote(name), syntax.Quote(file), use))
 	return int32(len(g.fnInfos) - 1)
 }
 
