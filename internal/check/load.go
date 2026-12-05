@@ -73,7 +73,13 @@ type Program struct {
 	types    map[syntax.Expr]Type
 	lets     map[*syntax.LetStmt]Type
 	typeArgs map[*syntax.Call][]Type
+	methods  map[*syntax.Call]*syntax.Call
 }
+
+// Method returns the plain call f(x, a) that a method call x.f(a) stands
+// for, or nil if call is not a method call. Types are recorded for the
+// returned call.
+func (p *Program) Method(call *syntax.Call) *syntax.Call { return p.methods[call] }
 
 // TypeArgs returns the type arguments a call to a generic function was
 // checked with, in the order of the function's type parameters. They may

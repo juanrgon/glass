@@ -433,11 +433,19 @@ func names(d *syntax.FnDecl) []string { return localDefs(d.Params, d.Gives, d.Bo
 func callsRenamed(body *syntax.Block, renames map[string]string) []string {
 	seen := map[string]bool{}
 	var out []string
+	note := func(name string) {
+		if old, ok := renames[name]; ok && !seen[name] {
+			seen[name] = true
+			out = append(out, old+" → "+name)
+		}
+	}
 	syntax.Inspect(body, func(e syntax.Expr) bool {
-		if n, ok := e.(*syntax.Name); ok {
-			if old, ok := renames[n.Name]; ok && !seen[n.Name] {
-				seen[n.Name] = true
-				out = append(out, old+" → "+n.Name)
+		switch e := e.(type) {
+		case *syntax.Name:
+			note(e.Name)
+		case *syntax.Call:
+			if fe, ok := e.Fn.(*syntax.FieldExpr); ok {
+				note(fe.Name) // x.f(a)
 			}
 		}
 		return true
@@ -628,8 +636,11 @@ func compareFns(rep *Report, old, cur *version, renames map[string]string) {
 		called := map[string]bool{}
 		syntax.Inspect(f.decl.Body, func(e syntax.Expr) bool {
 			if c, ok := e.(*syntax.Call); ok {
-				if n, ok := c.Fn.(*syntax.Name); ok {
-					called[n.Name] = true
+				switch fn := c.Fn.(type) {
+				case *syntax.Name:
+					called[fn.Name] = true
+				case *syntax.FieldExpr:
+					called[fn.Name] = true // x.f(a) may call f
 				}
 			}
 			return true

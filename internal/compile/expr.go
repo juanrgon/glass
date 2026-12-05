@@ -591,6 +591,11 @@ func (f *fnGen) val(e syntax.Expr, want check.Type) string {
 		return never
 	}
 	t := f.typeOf(e, want)
+	if c, ok := e.(*syntax.Call); ok {
+		if m := f.g.prog.Method(c); m != nil {
+			e = m
+		}
+	}
 	if f.g.hasContainers(t) && !fresh(e) {
 		return f.g.share(t, s)
 	}
@@ -1190,6 +1195,9 @@ func (f *fnGen) try(e *syntax.Try) string {
 // ---- calls ----
 
 func (f *fnGen) call(e *syntax.Call, want check.Type) string {
+	if m := f.g.prog.Method(e); m != nil {
+		return f.call(m, want)
+	}
 	if n, ok := e.Fn.(*syntax.Name); ok && f.lookup(n.Name) == nil {
 		if fi := f.mod.Fn(n.Name); fi != nil {
 			return f.callUser(e, fi)

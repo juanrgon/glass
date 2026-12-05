@@ -1,0 +1,85 @@
+type Op {
+    name: Str
+    run: Fn(Int) -> Int
+}
+
+fn double(n: Int) -> Int {
+    n * 2
+}
+
+fn last[T](xs: List[T]) -> T
+    needs len(xs) > 0
+{
+    xs[len(xs) - 1]
+}
+
+fn first_of(m: Map[Str, List[Int]]) -> List[Int] {
+    m["a"]
+}
+
+fn pair(a: List[Int], b: List[Int]) -> Int {
+    len(a) * 10 + len(b)
+}
+
+fn noisy(xs: List[Int], label: Str) -> List[Int]
+    uses console
+{
+    print(label)
+    xs
+}
+
+fn number(s: Str) -> Int or ParseError {
+    let n = try s.trim().parse_int()
+    ok(n.double())
+}
+
+fn read_settings() -> Str or IoError
+    uses fs.read(config/)
+{
+    "config/settings.txt".read_file()
+}
+
+example "a dot passes the value as the first argument" {
+    expect [1, 2, 3].len() == 3
+    expect 4.double().double() == 16
+    expect " a,b ".trim().split(",") == ["a", "b"]
+    let evens = [1, 2, 3, 4].filter(fn(n: Int) -> Bool { n % 2 == 0 }).map(double)
+    expect evens == [4, 8]
+    expect evens.last() == 8
+    expect ["x", "y"].last() == "y"
+}
+
+example "a field that holds a function is called, not a top-level function" {
+    let op = Op(name: "triple", run: fn(n: Int) -> Int { n * 3 })
+    expect op.run(2) == 6
+    expect op.name.len() == 6
+}
+
+example "results from a dot call are copies" {
+    let m = ["a": [1]]
+    var xs = m.first_of()
+    push(mut xs, 9)
+    expect m["a"] == [1]
+    let base = [1]
+    var r = [[0], [2]].fold(base, fn(acc: List[Int], x: List[Int]) -> List[Int] { acc })
+    push(mut r, 5)
+    expect base == [1]
+    var got = ["k": [1]].get("k")
+    expect got == Option.Some([1])
+}
+
+example "try works through a dot" {
+    expect number(" 21 ") == ok(42)
+    expect number("x") == err(ParseError.Invalid("x"))
+}
+
+example "effects work through a dot" {
+    expect read_settings() == err(IoError.Denied("files are not available here"))
+}
+
+fn main()
+    uses console
+{
+    let n = noisy([1], "receiver").pair(noisy([2, 3], "argument"))
+    print(n)
+}

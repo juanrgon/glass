@@ -27,6 +27,6 @@ fn conversions(a: Int, d: Dec, price: Int[usd]) -> Int {
 
 fn nothing() -> Int {
     let x = null // ERROR "Glass has no null"
-    let y = self // ERROR "Glass has no methods"
+    let y = self // ERROR "Glass has no self"
     0
 }

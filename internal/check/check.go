@@ -66,6 +66,10 @@ type checker struct {
 	// variants. Checks that look inside types wait in later until then.
 	typesKnown bool
 	later      []func()
+
+	// checked holds expressions that were checked ahead of time. The next
+	// c.expr call on one returns its type instead of checking it again.
+	checked map[syntax.Expr]Type
 }
 
 // whenTypesKnown runs f now if every type is complete, or else once it is.
@@ -954,6 +958,11 @@ func (c *checker) unitOK(unit string, pos syntax.Pos) bool {
 }
 
 func (c *checker) expr(e syntax.Expr, want Type) Type {
+	if t, ok := c.checked[e]; ok {
+		// Already checked once, like the receiver of a method call.
+		delete(c.checked, e)
+		return t
+	}
 	t := c.exprInner(e, want)
 	if c.prog.types == nil {
 		c.prog.types = map[syntax.Expr]Type{}
@@ -1227,7 +1236,7 @@ func (c *checker) name(e *syntax.Name) Type {
 	case "null", "nil", "undefined":
 		return c.unknown(e, "Glass has no null; use Option[T], with Option.Some(x) and Option.None")
 	case "this", "self":
-		return c.unknown(e, "Glass has no methods; pass the value as a parameter")
+		return c.unknown(e, "Glass has no self; pass the value as a parameter")
 	}
 	return c.unknown(e, "")
 }
@@ -1296,8 +1305,8 @@ func (c *checker) field(e *syntax.FieldExpr, want Type) Type {
 		return tInvalid
 	}
 	hint := ""
-	if _, ok := builtins[e.Name]; ok {
-		hint = fmt.Sprintf("Glass has no methods; write %s(x) instead of x.%s()", e.Name, e.Name)
+	if builtins[e.Name] != nil || c.mod.fns[e.Name] != nil {
+		hint = fmt.Sprintf("%s is a function; call it, like x.%s()", e.Name, e.Name)
 	}
 	c.errorf(e.P, hint, "%s has no field %s", typeStr(xt), e.Name)
 	return tInvalid
@@ -1532,6 +1541,27 @@ func (c *checker) call(e *syntax.Call, want Type) Type {
 		if en, v, ok := c.variantOf(fn); ok && en.Generic() && len(v.Payload) > 0 {
 			return c.callVariant(e, fn, en, v, want)
 		}
+		if !c.isTypeName(fn.X) {
+			// x.f(a) calls a function stored in field f of x when there is
+			// one, and the top-level function f(x, a) otherwise.
+			xt := c.expr(fn.X, nil)
+			if c.checked == nil {
+				c.checked = map[syntax.Expr]Type{}
+			}
+			if r, ok := xt.(*Record); ok {
+				if _, ok := r.Field(fn.Name); ok {
+					c.checked[fn.X] = xt
+					break
+				}
+			}
+			if isInvalid(xt) {
+				for _, a := range e.Args {
+					c.expr(a.Value, nil)
+				}
+				return tInvalid
+			}
+			return c.method(e, fn, xt, want)
+		}
 	}
 	ft := c.expr(e.Fn, nil)
 	f, ok := ft.(*Fn)
@@ -1550,6 +1580,80 @@ func (c *checker) call(e *syntax.Call, want Type) Type {
 	}
 	c.args(e, "this function", ps, false, nil)
 	return f.Ret
+}
+
+// isTypeName reports whether e names a type, as in Shape.Dot, or looks
+// like a module name, as in http.get.
+func (c *checker) isTypeName(e syntax.Expr) bool {
+	n, ok := e.(*syntax.Name)
+	if !ok {
+		return false
+	}
+	if v, _ := c.lookup(n.Name); v != nil {
+		return false
+	}
+	if _, ok := c.mod.types[n.Name]; ok {
+		return true
+	}
+	// field() explains these better than an unknown name error.
+	return strings.Contains("|http|fs|db|math|str|list|", "|"+n.Name+"|")
+}
+
+// method checks x.f(a, b) as the call f(x, a, b). The receiver x has
+// already been checked and has type xt. A function that changes its first
+// argument cannot be called this way, so a change is never hidden behind a
+// dot.
+func (c *checker) method(e *syntax.Call, fn *syntax.FieldExpr, xt Type, want Type) Type {
+	name := fn.Name
+	fi := c.mod.fns[name]
+	b := builtins[name]
+	bad := func() Type {
+		for _, a := range e.Args {
+			c.expr(a.Value, nil)
+		}
+		return tInvalid
+	}
+	if fi == nil && b == nil {
+		if _, ok := xt.(*Record); ok {
+			c.errorf(fn.P, "", "%s has no field %s, and there is no function %s", typeStr(xt), name, name)
+		} else {
+			c.errorf(fn.P, "", "there is no function %s to call on %s", name, typeStr(xt))
+		}
+		return bad()
+	}
+	firstMut := false
+	switch {
+	case fi != nil:
+		if len(fi.Decl.Params) == 0 {
+			c.errorf(fn.P, fmt.Sprintf("call it as %s()", name), "%s takes no arguments, so it cannot be called with a dot", name)
+			return bad()
+		}
+		firstMut = fi.Decl.Params[0].Mut
+	default:
+		if len(b.params) == 0 {
+			c.errorf(fn.P, fmt.Sprintf("call it as %s()", name), "%s takes no arguments, so it cannot be called with a dot", name)
+			return bad()
+		}
+		firstMut = strings.HasPrefix(b.params[0], "mut ")
+	}
+	if firstMut {
+		c.errorf(fn.P, fmt.Sprintf("write %s(mut %s, ...) so readers can see the change", name, exprName(fn.X)),
+			"%s changes its first argument, so it cannot be called with a dot", name)
+		return bad()
+	}
+	nc := &syntax.Call{Args: append([]syntax.Arg{{Value: fn.X}}, e.Args...)}
+	nc.P = e.P
+	callee := &syntax.Name{Name: name}
+	callee.P = fn.P
+	nc.Fn = callee
+	c.checked[fn.X] = xt
+	t := c.expr(nc, want)
+	delete(c.checked, fn.X)
+	if c.prog.methods == nil {
+		c.prog.methods = map[*syntax.Call]*syntax.Call{}
+	}
+	c.prog.methods[e] = nc
+	return t
 }
 
 func (c *checker) callUser(e *syntax.Call, fi *FnInfo, want Type) Type {
