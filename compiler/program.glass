@@ -97,6 +97,20 @@ fn module_of(prog: Program, name: Str) -> Module {
 fn load_program(entry: Str) -> Program or SynError
     uses fs.read
 {
+    load_from(entry, [:], true)
+}
+
+// load_program_from loads a program from files held in memory, by path,
+// instead of from the disk.
+fn load_program_from(files: Map[Str, Str], entry: Str) -> Program or SynError
+    uses fs.read
+{
+    load_from(entry, files, false)
+}
+
+fn load_from(entry: Str, files: Map[Str, Str], disk: Bool) -> Program or SynError
+    uses fs.read
+{
     let pre = parse_file("<prelude>", prelude_source(), 0)
     var first = 0
     var pre_file = File(name: "<prelude>", decls: [], comments: [])
@@ -116,7 +130,7 @@ fn load_program(entry: Str) -> Program or SynError
     )
     let dir = path_dir(entry)
     let none: Option[(Str, Pos)] = Option.None
-    let name = try load_module(mut prog, dir, entry, none)
+    let name = try load_module(mut prog, files, disk, dir, entry, none)
     prog.entry = name
     ok(prog)
 }
@@ -124,14 +138,14 @@ fn load_program(entry: Str) -> Program or SynError
 // load_module loads the file at p and the files it imports, and returns
 // its module name. from is the importing file and the place of its use,
 // for the error when the file is missing.
-fn load_module(mut prog: Program, dir: Str, p: Str, from: Option[(Str, Pos)]) -> Str or SynError
+fn load_module(mut prog: Program, files: Map[Str, Str], disk: Bool, dir: Str, p: Str, from: Option[(Str, Pos)]) -> Str or SynError
     uses fs.read
 {
     let name = trim_ext(path_base(p))
     if contains(prog.modules, name) {
         return ok(name)
     }
-    let src = match read_file(p) {
+    let src = match read_source(files, disk, p) {
         ok(text) => text
         err(e) => {
             let msg = match e {
@@ -162,10 +176,30 @@ fn load_module(mut prog: Program, dir: Str, p: Str, from: Option[(Str, Pos)]) ->
         match d {
             Use(u) => {
                 let at = Option.Some((p, decl_span(d).start))
-                let _ = try load_module(mut prog, dir, path_join(dir, u.module + ".glass"), at)
+                let _ = try load_module(
+                    mut prog,
+                    files,
+                    disk,
+                    dir,
+                    path_join(dir, u.module + ".glass"),
+                    at,
+                )
             }
             _ because "only use declarations load files" => ()
         }
     }
     ok(name)
+}
+
+// read_source reads the file at p from the disk, or from files.
+fn read_source(files: Map[Str, Str], disk: Bool, p: Str) -> Str or IoError
+    uses fs.read
+{
+    if disk {
+        return read_file(p)
+    }
+    match get(files, p) {
+        Some(text) => ok(text)
+        None => err(IoError.NotFound("no file {p}"))
+    }
 }
