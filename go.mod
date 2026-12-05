@@ -1,3 +1,3 @@
 module github.com/juanrgon/glass
 
-go 1.26.5
+go 1.22
