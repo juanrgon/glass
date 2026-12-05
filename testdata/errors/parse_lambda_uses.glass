@@ -1,3 +1,0 @@
-fn f() -> Fn(Int) -> Int {
-    fn(x: Int) -> Int uses console { x } // ERROR "anonymous functions cannot use effects"
-}

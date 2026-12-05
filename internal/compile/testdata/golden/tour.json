@@ -21,6 +21,11 @@
       "pass": true
     },
     {
+      "name": "functions as values",
+      "pass": true,
+      "output": "a\nb\n"
+    },
+    {
       "name": "contracts",
       "pass": true
     },

@@ -71,6 +71,14 @@ fn percent(part: Int, whole: Int) -> Dec
     dec(part) * 100.0 / dec(whole)
 }
 
+fn each_line(texts: List[Str], show: Fn(Str) -> () uses console)
+    uses console
+{
+    for line in texts {
+        show(line)
+    }
+}
+
 fn describe(s: Shape) -> Str {
     match s {
         Dot => "a dot"
@@ -200,6 +208,10 @@ example "constants" {
     let dune = Book(title: "Dune", pages: 412, price: 9.99usd)
     expect not ships_free([dune])
     expect ships_free([dune, dune, dune])
+}
+
+example "functions as values" {
+    each_line(["a", "b"], fn(s: Str) -> () uses console { print(s) })
 }
 
 example "contracts" {

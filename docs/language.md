@@ -480,10 +480,37 @@ The rules:
   caller's signature, all the way up to `main`.
 - Narrowed effects are checked again at runtime. If `read_config` built
   a path outside `config/`, the program would stop before reading it.
-- Functions with effects can't be passed as values, and anonymous
-  functions can't use effects.
 - `needs` and `gives` can't use effects. Examples can, but they run in a
   sandbox (see below).
+
+### Functions as values
+
+A function type lists its effects too, so they never hide behind a
+value:
+
+```glass
+fn each_line(texts: List[Str], show: Fn(Str) -> () uses console)
+    uses console
+{
+    for line in texts {
+        show(line)
+    }
+}
+```
+
+Calling `show` uses `console`, so `each_line` must list it. An anonymous
+function lists its effects the same way a named one does:
+
+```glass
+    each_line(["a", "b"], fn(s: Str) -> () uses console { print(s) })
+```
+
+A function with fewer effects fits where more are allowed, so a pure
+function can be passed to `each_line`. The reverse is an error.
+
+`map`, `filter`, `fold` and `sort_by` only take functions without
+effects. They run the function out of sight, so an effect there would not
+show up where it happens. Use a `for` loop instead.
 
 ## Contracts
 

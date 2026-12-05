@@ -1,0 +1,7 @@
+{
+  "examples": [],
+  "main": {
+    "stdout": "A\nB\n<c>\nOPS: UP\n18\n",
+    "exit_code": 0
+  }
+}

@@ -423,6 +423,19 @@ func (p *printer) fnHeader(d *syntax.FnDecl) {
 	p.leading(d.Body.P.Line, false)
 }
 
+// usesSuffix writes " uses a, b" for a function type or an anonymous
+// function, or nothing when it has no effects.
+func usesSuffix(uses []syntax.Effect) string {
+	if len(uses) == 0 {
+		return ""
+	}
+	var parts []string
+	for _, e := range uses {
+		parts = append(parts, effect(e))
+	}
+	return " uses " + strings.Join(parts, ", ")
+}
+
 func effect(e syntax.Effect) string {
 	if e.Arg == "" {
 		return e.Name
@@ -465,6 +478,7 @@ func (p *printer) typ(t *syntax.TypeExpr) {
 		}
 		p.w(") -> ")
 		p.typ(t.Ret)
+		p.w(usesSuffix(t.Uses))
 		return
 	}
 	p.w(t.Name)
@@ -757,6 +771,7 @@ func (p *printer) expr(e syntax.Expr, min int) {
 			p.w(" -> ")
 			p.typ(e.Ret)
 		}
+		p.w(usesSuffix(e.Uses))
 		p.w(" ")
 		p.inlineOrBlock(e.Body)
 	case *syntax.Try:

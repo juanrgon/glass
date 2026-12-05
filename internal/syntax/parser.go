@@ -433,6 +433,22 @@ func (p *parser) tryPattern() (pat Pattern, ok bool) {
 	return p.pattern(), true
 }
 
+// effectRoots are the first words of the known effects.
+var effectRoots = map[string]bool{"console": true, "clock": true, "random": true, "fs": true, "net": true, "db": true}
+
+// effectList parses the effects after uses in a function type or an
+// anonymous function. A comma goes on to another effect only when one
+// follows, so a parameter list can continue after a function type:
+// f: Fn(Str) -> () uses console, n: Int.
+func (p *parser) effectList() []Effect {
+	out := []Effect{p.effect()}
+	for p.is(",") && p.peekAt(1).Kind == Ident && effectRoots[p.peekAt(1).Text] && p.peekAt(2).Text != ":" {
+		p.next()
+		out = append(out, p.effect())
+	}
+	return out
+}
+
 func (p *parser) effect() Effect {
 	t := p.ident()
 	e := Effect{Name: t.Text, Pos: t.Pos}
@@ -500,6 +516,11 @@ func (p *parser) typeExpr() *TypeExpr {
 		p.expect(")")
 		p.expect("->")
 		te.Ret = p.typeOr()
+		// The effects of a function type sit on the same line, so the uses
+		// of a function that returns one stay on the lines below.
+		if p.accept("uses") {
+			te.Uses = p.effectList()
+		}
 		return te
 	}
 	if p.accept("[") {
@@ -901,9 +922,8 @@ func (p *parser) primary() Expr {
 		if p.accept("->") {
 			l.Ret = p.typeOr()
 		}
-		if p.is("uses") {
-			p.fail(p.peek().Pos, "move this code into a named fn so its effects show in its signature",
-				"anonymous functions cannot use effects")
+		if p.accept("uses") {
+			l.Uses = p.effectList()
 		}
 		l.Body = p.block()
 		return l

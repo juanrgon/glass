@@ -136,8 +136,11 @@ Here is the full list.
 - Effects are checked again while the program runs. If a function lists
   `net(api.good.com)` and builds a URL to another host at runtime, the
   program stops before the request is sent.
-- Anonymous functions can't use effects, and functions with effects
-  can't be passed around as values. Effects can't hide inside a `map`.
+- A function type lists its effects too: `Fn(Str) -> () uses console`.
+  Calling a function value uses its effects, the same as a direct call.
+  Anonymous functions list theirs like named ones do.
+- `map`, `filter`, `fold` and `sort_by` only take functions without
+  effects, so an effect can't hide inside them.
 
 **What can fail**
 
@@ -148,6 +151,8 @@ Here is the full list.
 **What changes**
 
 - `let` values never change. `var` values can.
+- `const` values sit at the top of a file and hold plain data, so the
+  value is always right there to read.
 - A function that changes its argument says `mut` in its signature, and
   every call says it too: `sort(mut xs)`.
 - Records and lists are values. Changing a copy never changes the
@@ -159,6 +164,8 @@ Here is the full list.
 - `match` must handle every case. Adding a variant to an enum breaks
   every `match` that doesn't handle it.
 - A catch-all `_` on an enum needs a reason: `_ because "why" => ...`
+- An arm with a guard (`n if n > 0 => ...`) never counts toward handling
+  every case, since the compiler can't know when the guard is true.
 
 **What a value means**
 
@@ -192,7 +199,10 @@ Here is the full list.
 
 ## Install
 
-You need [Go](https://go.dev/dl/) 1.22 or newer.
+Glass compiles to native binaries. It turns your program into Go code
+and builds that with the Go toolchain, so you need
+[Go](https://go.dev/dl/) 1.22 or newer to install Glass and to build
+programs with it.
 
 ```bash
 go install github.com/juanrgon/glass/cmd/glass@latest
@@ -201,12 +211,14 @@ go install github.com/juanrgon/glass/cmd/glass@latest
 ## Commands
 
 ```text
-glass run <file.glass>          check a program and run its main function
+glass run <file.glass> [args]   compile a program and run its main function
+glass build [-o name] <file>    compile a program to a native binary
 glass check <files or folders>  check types, effects and rules without running
 glass test <files or folders>   run every example block
 glass fmt [-w] [-check] <files> print code in the standard layout
 glass review [base] [head]      explain what changed between two git revisions
 glass builtins                  list the built-in functions
+glass version                   print the version
 ```
 
 Try it from a clone of this repository:
@@ -215,6 +227,7 @@ Try it from a clone of this repository:
 git clone https://github.com/juanrgon/glass.git
 cd glass
 glass run examples/checkout.glass
+glass build -o checkout examples/checkout.glass
 glass test examples
 echo "the cat and the hat" | glass run examples/wordcount.glass
 ```
@@ -232,16 +245,13 @@ echo "the cat and the hat" | glass run examples/wordcount.glass
 Glass is an early experiment. It works, and its tests pass, but expect
 changes. Things that do not exist yet:
 
-- Maps or dictionaries, and generic types you define yourself.
 - Modules outside the entry file's folder, and packages.
 - A real database. `db_get` and `db_put` keep data in memory while the
   program runs.
-- Speed. Glass runs on a simple tree-walking interpreter.
+- A compiler of its own. Glass needs Go installed to build programs.
 - Editor support and syntax highlighting.
 - Proof of contracts. `needs` and `gives` are checked at runtime, not
   proven ahead of time.
-- Functions that take other functions with effects. This is blocked on
-  purpose for now, so effects can't hide.
 - In `glass review`, a function moved to another file shows up as removed
   and added.
 

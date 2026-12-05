@@ -1281,7 +1281,7 @@ func (f *fnGen) guardedMatch(e *syntax.Match, subj string, st check.Type, tmp st
 
 func (f *fnGen) lambda(e *syntax.Lambda, want check.Type) string {
 	ft, _ := f.typeOf(e, want).(*check.Fn)
-	idx := f.g.addFn("anonymous fn", f.mod.Path, nil)
+	idx := f.g.addFn("anonymous fn", f.mod.Path, e.Uses)
 	ret := f.g.gotype(ft.Ret)
 	var params []string
 	for i, p := range e.Params {

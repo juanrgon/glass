@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/juanrgon/glass/internal/format"
 	"github.com/juanrgon/glass/internal/syntax"
 )
 
@@ -408,10 +409,11 @@ func (c *checker) resolve(te *syntax.TypeExpr) Type {
 		}
 		return &Map{Key: k, Val: c.resolve(te.Args[1])}
 	case "Fn":
-		f := &Fn{Ret: c.resolve(te.Ret)}
+		f := &Fn{Ret: c.resolve(te.Ret), Uses: te.Uses}
 		for _, a := range te.Args {
 			f.Params = append(f.Params, c.resolve(a))
 		}
+		c.effectList(te.Uses)
 		return f
 	}
 	if tv, ok := c.tparams[te.Name]; ok {
@@ -515,8 +517,15 @@ func (c *checker) declareFn(d *syntax.FnDecl) {
 				"type parameter %s is not used by any parameter or the result of %s", tv.Name, d.Name)
 		}
 	}
+	c.effectList(d.Uses)
+	ft.Uses = d.Uses
+	c.mod.fns[d.Name] = &FnInfo{Decl: d, Type: ft, Module: c.mod, TypeParams: tvs}
+}
+
+// effectList reports unknown or repeated effects in a uses list.
+func (c *checker) effectList(uses []syntax.Effect) {
 	seen := map[string]bool{}
-	for _, e := range d.Uses {
+	for _, e := range uses {
 		takesArg, known := KnownEffects[e.Name]
 		switch {
 		case !known:
@@ -530,7 +539,6 @@ func (c *checker) declareFn(d *syntax.FnDecl) {
 		}
 		seen[e.String()] = true
 	}
-	c.mod.fns[d.Name] = &FnInfo{Decl: d, Type: ft, Module: c.mod, TypeParams: tvs}
 }
 
 func (c *checker) declareConst(d *syntax.ConstDecl) {
@@ -851,13 +859,12 @@ func (c *checker) useEffect(req syntax.Effect, pos syntax.Pos, via string) {
 	if f.example {
 		return
 	}
-	if !f.effects {
-		where := "anonymous functions"
-		hint := "move this code into a named fn so its effects show in its signature"
-		if f.contract {
-			where, hint = "needs and gives conditions", "contracts must be pure checks"
-		}
-		c.errorf(pos, hint, "%s cannot use effects, but %s uses %s", where, via, req)
+	show := req
+	if show.Arg == "*" {
+		show.Arg = ""
+	}
+	if f.contract {
+		c.errorf(pos, "contracts must be pure checks", "needs and gives conditions cannot use effects, but %s uses %s", via, req)
 		return
 	}
 	ok := false
@@ -870,14 +877,15 @@ func (c *checker) useEffect(req syntax.Effect, pos syntax.Pos, via string) {
 	if ok {
 		return
 	}
-	show := req
-	if show.Arg == "*" {
-		show.Arg = ""
-	}
 	if f.missing == nil {
 		f.missing = map[string]bool{}
 	}
 	f.missing[req.Name] = true
+	if f.parent != nil {
+		c.errorf(pos, fmt.Sprintf("list it: fn(...) -> T uses %s { ... }", show),
+			"this anonymous function calls %s, which uses %s, but does not list it", via, show)
+		return
+	}
 	c.errorf(pos, fmt.Sprintf("add it to the signature: uses %s", show),
 		"%s calls %s, which uses %s, but %s does not list it", f.name, via, show, f.name)
 }
@@ -1439,10 +1447,6 @@ func (c *checker) name(e *syntax.Name) Type {
 		return c.constType(ci, e.P)
 	}
 	if fi := c.mod.fns[e.Name]; fi != nil {
-		if len(fi.Decl.Uses) > 0 {
-			c.errorf(e.P, "call it directly, or wrap the pure part in its own fn",
-				"%s uses effects, so it cannot be passed around as a value", e.Name)
-		}
 		for _, m := range fi.Type.Muts {
 			if m {
 				c.errorf(e.P, "", "%s takes a mut parameter, so it cannot be passed around as a value", e.Name)
@@ -1731,7 +1735,9 @@ func (c *checker) lambda(e *syntax.Lambda, want Type) Type {
 	} else if wf, ok := want.(*Fn); ok {
 		ret = wf.Ret
 	}
-	ctx := &fnCtx{name: "this anonymous function", parent: c.fn, ret: ret}
+	c.effectList(e.Uses)
+	ctx := &fnCtx{name: "this anonymous function", parent: c.fn, ret: ret,
+		uses: e.Uses, used: make([]bool, len(e.Uses)), effects: len(e.Uses) > 0}
 	if r, ok := ret.(*Result); ok {
 		ctx.errT = r.Err
 	}
@@ -1744,6 +1750,13 @@ func (c *checker) lambda(e *syntax.Lambda, want Type) Type {
 	bt := c.block(e.Body, ret)
 	c.pop()
 	c.fn = outer
+	for i, u := range e.Uses {
+		if _, known := KnownEffects[u.Name]; known && !ctx.used[i] && !ctx.missing[u.Name] {
+			c.errorf(u.Pos, "remove it, so the list only shows what the function really does",
+				"this anonymous function lists uses %s, but nothing in it needs %s", u, u)
+		}
+	}
+	ft.Uses = e.Uses
 	if ret == nil {
 		ret = bt
 	} else if !assignable(bt, ret) {
@@ -1813,6 +1826,17 @@ func (c *checker) call(e *syntax.Call, want Type) Type {
 			c.expr(a.Value, nil)
 		}
 		return tInvalid
+	}
+	// Calling a function value uses its effects, just like a direct call.
+	via := "this function value"
+	switch fn := e.Fn.(type) {
+	case *syntax.Name:
+		via = fn.Name
+	case *syntax.FieldExpr:
+		via = format.Expr(fn)
+	}
+	for _, u := range f.Uses {
+		c.useEffect(u, e.P, via)
 	}
 	var ps []param
 	for i, t := range f.Params {
