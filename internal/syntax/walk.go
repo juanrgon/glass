@@ -29,6 +29,10 @@ func inspect(e Expr, f func(Expr) bool, fs func(Stmt)) {
 		for _, x := range e.Elems {
 			Inspect(x, f)
 		}
+	case *TupleLit:
+		for _, x := range e.Elems {
+			Inspect(x, f)
+		}
 	case *MapLit:
 		for i := range e.Keys {
 			Inspect(e.Keys[i], f)
@@ -92,7 +96,33 @@ func inspectPat(p Pattern, f func(Expr) bool) {
 		for _, a := range p.Args {
 			inspectPat(a, f)
 		}
+	case *TuplePat:
+		for _, a := range p.Elems {
+			inspectPat(a, f)
+		}
 	}
+}
+
+// PatNames lists the names a pattern binds, in order.
+func PatNames(p Pattern) []string {
+	var out []string
+	var walk func(Pattern)
+	walk = func(p Pattern) {
+		switch p := p.(type) {
+		case *BindPat:
+			out = append(out, p.Name)
+		case *VariantPat:
+			for _, a := range p.Args {
+				walk(a)
+			}
+		case *TuplePat:
+			for _, a := range p.Elems {
+				walk(a)
+			}
+		}
+	}
+	walk(p)
+	return out
 }
 
 // InspectStmt calls Inspect on every expression in a statement.

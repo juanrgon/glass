@@ -44,6 +44,7 @@ The basic types are:
 | `Bool` | `true`, `false`  | the only thing `if` and `while` accept       |
 | `List[T]` | `[1, 2, 3]`   | ordered values of one type                   |
 | `Map[K, V]` | `["a": 1]`  | values found by key; see Maps below          |
+| `(A, B)` | `(1, "a")`     | a few values together; see Tuples below      |
 | `()`   |                  | "nothing", returned by functions with no result |
 
 Glass has no floats and no `null`. Nothing converts on its own: use
@@ -322,6 +323,45 @@ with `m[k] = v`, so every change to a map is a line that says `m[...] =`.
 
 A key can be any type that can be compared with `==`, which leaves out
 functions.
+
+## Tuples
+
+A tuple holds a few values of different types, like `(Int, Str)`. It is
+handy for returning two things at once:
+
+```glass
+fn cheapest(books: List[Book]) -> (Str, Dec[usd])
+    needs len(books) > 0
+{
+    var best = books[0]
+    for b in books {
+        if b.price < best.price {
+            best = b
+        }
+    }
+    (best.title, best.price)
+}
+```
+
+Glass has no `.0` or `.1`. You take a tuple apart and name each part,
+so the reader sees what each one means:
+
+```glass
+    let (title, price) = cheapest(books)
+```
+
+`for` can take items apart too. `entries(m)` gives a map's
+`(key, value)` pairs, `enumerate(xs)` gives `(index, item)` pairs, and
+`zip(xs, ys)` pairs up two lists of the same length:
+
+```glass
+    for (name, n) in entries(count_titles(books)) {
+        push(mut report, "{name}: {n}")
+    }
+```
+
+`match` can look inside tuples, like `(true, _) => ...`. When the values
+need names that last, use a record instead.
 
 ## Errors
 

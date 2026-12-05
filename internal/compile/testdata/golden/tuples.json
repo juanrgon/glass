@@ -1,0 +1,21 @@
+{
+  "examples": [
+    {
+      "name": "tuples hold a few values together",
+      "pass": true
+    },
+    {
+      "name": "taking apart in a for loop",
+      "pass": true
+    },
+    {
+      "name": "tuples are values",
+      "pass": true
+    }
+  ],
+  "main": {
+    "stdout": "",
+    "stderr": "testdata/cases/tuples.glass:77:14: zip needs lists of the same length, but got 3 and 2\n",
+    "exit_code": 1
+  }
+}

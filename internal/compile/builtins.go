@@ -135,6 +135,8 @@ func (f *fnGen) builtin(name string, e *syntax.Call, want check.Type) string {
 	case "get":
 		m := argT(0).(*check.Map)
 		return f.mapGet(m, rt.(*check.Enum), a[0], a[1])
+	case "entries", "enumerate", "zip":
+		return f.pairs(name, rt.(*check.List), a, p)
 	case "split":
 		return fmt.Sprintf("rt.Split(%s, %s, %s)", a[0], a[1], p)
 	case "join":
@@ -207,6 +209,40 @@ func (f *fnGen) minMax(name string, t check.Type, a []string) string {
 		fmt.Fprintf(sb, "func %s(a, b %s) %s {\n\tif %s {\n\t\treturn b\n\t}\n\treturn a\n}\n\n", fn, gt, gt, test)
 	})
 	return fn + "(" + a[0] + ", " + a[1] + ")"
+}
+
+// pairs compiles entries, enumerate and zip, which build a list of
+// tuples. Items copied into the tuples are marked shared.
+func (f *fnGen) pairs(name string, lt *check.List, a []string, pos string) string {
+	g := f.g
+	tt := lt.Elem.(*check.Tuple)
+	t0, t1 := tt.Elems[0], tt.Elems[1]
+	tup := g.gotype(tt)
+	sh := func(t check.Type, x string) string {
+		if !g.hasContainers(t) {
+			return ""
+		}
+		return fmt.Sprintf("\t\t%s(%s)\n", g.shFn(t), x)
+	}
+	fn := fmt.Sprintf("%s%d", name, g.id(lt))
+	g.helper(fn, func(sb *strings.Builder) {
+		switch name {
+		case "entries":
+			mt := &check.Map{Key: t0, Val: t1}
+			fmt.Fprintf(sb, "func %s(m %s) %s {\n\tout := make([]%s, 0, m.Len())\n\trt.MapEach(m, func(k %s, v %s) {\n%s%s\t\tout = append(out, %s{F0: k, F1: v})\n\t})\n\treturn rt.ListOf(out...)\n}\n\n",
+				fn, g.gotype(mt), g.gotype(lt), tup, g.gotype(t0), g.gotype(t1), sh(t0, "k"), sh(t1, "v"), tup)
+		case "enumerate":
+			fmt.Fprintf(sb, "func %s(xs rt.List[%s]) %s {\n\tout := make([]%s, 0, xs.Len())\n\tfor i, x := range xs.Items() {\n%s\t\tout = append(out, %s{F0: int64(i), F1: x})\n\t}\n\treturn rt.ListOf(out...)\n}\n\n",
+				fn, g.gotype(t1), g.gotype(lt), tup, sh(t1, "x"), tup)
+		case "zip":
+			fmt.Fprintf(sb, "func %s(xs rt.List[%s], ys rt.List[%s], pos int32) %s {\n\tif xs.Len() != ys.Len() {\n\t\trt.Fail(pos, nil, \"zip needs lists of the same length, but got %%d and %%d\", xs.Len(), ys.Len())\n\t}\n\tout := make([]%s, 0, xs.Len())\n\tfor i, x := range xs.Items() {\n\t\ty := ys.Items()[i]\n%s%s\t\tout = append(out, %s{F0: x, F1: y})\n\t}\n\treturn rt.ListOf(out...)\n}\n\n",
+				fn, g.gotype(t0), g.gotype(t1), g.gotype(lt), tup, sh(t0, "x"), sh(t1, "y"), tup)
+		}
+	})
+	if name == "zip" {
+		return fn + "(" + a[0] + ", " + a[1] + ", " + pos + ")"
+	}
+	return fn + "(" + a[0] + ")"
 }
 
 // mapGet looks up a key and wraps the answer in an Option.

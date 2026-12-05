@@ -459,8 +459,21 @@ func (p *parser) typeOr() *TypeExpr {
 func (p *parser) typeExpr() *TypeExpr {
 	t := p.peek()
 	if p.accept("(") {
+		if p.accept(")") {
+			return &TypeExpr{Name: "()", Pos: t.Pos}
+		}
+		te := &TypeExpr{Name: "tuple", Pos: t.Pos}
+		for !p.is(")") {
+			te.Args = append(te.Args, p.typeOr())
+			if !p.accept(",") {
+				break
+			}
+		}
 		p.expect(")")
-		return &TypeExpr{Name: "()", Pos: t.Pos}
+		if len(te.Args) < 2 {
+			p.fail(t.Pos, "", "a tuple type needs at least two items, like (Int, Str)")
+		}
+		return te
 	}
 	name := p.ident()
 	te := &TypeExpr{Name: name.Text, Pos: name.Pos}
@@ -516,8 +529,12 @@ func (p *parser) stmt() Stmt {
 	switch {
 	case p.is("let") || p.is("var"):
 		isVar := p.next().Text == "var"
-		name := p.ident()
-		ls := &LetStmt{Name: name.Text, Var: isVar}
+		ls := &LetStmt{Var: isVar}
+		if p.is("(") {
+			ls.Pat = p.tuplePat()
+		} else {
+			ls.Name = p.ident().Text
+		}
 		if p.accept(":") {
 			ls.Type = p.typeOr()
 		}
@@ -545,9 +562,14 @@ func (p *parser) stmt() Stmt {
 		s = cs
 	case p.is("for"):
 		p.next()
-		name := p.ident()
+		fs := &ForStmt{}
+		if p.is("(") {
+			fs.Pat = p.tuplePat()
+		} else {
+			fs.Name = p.ident().Text
+		}
 		p.expect("in")
-		fs := &ForStmt{Name: name.Text, Iter: p.expr()}
+		fs.Iter = p.expr()
 		fs.Body = p.block()
 		fs.Start, fs.End = start, p.prevEnd
 		s = fs
@@ -806,6 +828,21 @@ func (p *parser) primary() Expr {
 			return e
 		}
 		x := p.expr()
+		if p.accept(",") {
+			tl := &TupleLit{Elems: []Expr{x}}
+			tl.P = t.Pos
+			for !p.is(")") {
+				tl.Elems = append(tl.Elems, p.expr())
+				if !p.accept(",") {
+					break
+				}
+			}
+			p.expect(")")
+			if len(tl.Elems) < 2 {
+				p.fail(t.Pos, "remove the comma", "a tuple needs at least two items")
+			}
+			return tl
+		}
 		p.expect(")")
 		return x
 	case p.is("["):
@@ -1005,6 +1042,27 @@ func (p *parser) pattern() Pattern {
 		p.expect(")")
 		return vp
 	}
+	if p.is("(") {
+		return p.tuplePat()
+	}
 	p.fail(t.Pos, "", "expected a pattern but found %s", t)
 	return nil
+}
+
+// tuplePat parses (a, b), a pattern that takes a tuple apart.
+func (p *parser) tuplePat() *TuplePat {
+	open := p.expect("(")
+	tp := &TuplePat{}
+	tp.P = open.Pos
+	for !p.is(")") {
+		tp.Elems = append(tp.Elems, p.pattern())
+		if !p.accept(",") {
+			break
+		}
+	}
+	p.expect(")")
+	if len(tp.Elems) < 2 {
+		p.fail(open.Pos, "", "a tuple pattern needs at least two items, like (a, b)")
+	}
+	return tp
 }

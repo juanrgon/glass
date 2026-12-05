@@ -112,6 +112,18 @@ fn first_long(books: List[Book]) -> Str {
     title
 }
 
+fn cheapest(books: List[Book]) -> (Str, Dec[usd])
+    needs len(books) > 0
+{
+    var best = books[0]
+    for b in books {
+        if b.price < best.price {
+            best = b
+        }
+    }
+    (best.title, best.price)
+}
+
 fn count_titles(books: List[Book]) -> Map[Str, Int] {
     var counts: Map[Str, Int] = [:]
     for b in books {
@@ -216,6 +228,21 @@ example "maps" {
     expect get(ages, "Grace") == Option.None
     let dune = Book(title: "Dune", pages: 412, price: 9.99usd)
     expect count_titles([dune, dune]) == ["Dune": 2]
+}
+
+example "tuples" {
+    let books = [
+        Book(title: "Dune", pages: 412, price: 9.99usd),
+        Book(title: "Holes", pages: 233, price: 7.50usd),
+    ]
+    let (title, price) = cheapest(books)
+    expect title == "Holes"
+    expect price == 7.50usd
+    var report: List[Str] = []
+    for (name, n) in entries(count_titles(books)) {
+        push(mut report, "{name}: {n}")
+    }
+    expect report == ["Dune: 1", "Holes: 1"]
 }
 
 example "files are not available in examples" {

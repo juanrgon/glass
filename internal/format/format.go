@@ -433,6 +433,16 @@ func (p *printer) typ(t *syntax.TypeExpr) {
 		p.w(" or ")
 		p.typ(t.Args[1])
 		return
+	case "tuple":
+		p.w("(")
+		for i, a := range t.Args {
+			if i > 0 {
+				p.w(", ")
+			}
+			p.typ(a)
+		}
+		p.w(")")
+		return
 	case "Fn":
 		p.w("Fn(")
 		for i, a := range t.Args {
@@ -491,7 +501,11 @@ func (p *printer) stmt(s syntax.Stmt) {
 		} else {
 			p.w("let ")
 		}
-		p.w(p.nm(s.Name))
+		if s.Pat != nil {
+			p.pattern(s.Pat)
+		} else {
+			p.w(p.nm(s.Name))
+		}
 		if s.Type != nil {
 			p.w(": ")
 			p.typ(s.Type)
@@ -513,7 +527,13 @@ func (p *printer) stmt(s syntax.Stmt) {
 			p.expr(s.Value, 0)
 		}
 	case *syntax.ForStmt:
-		p.w("for " + p.nm(s.Name) + " in ")
+		p.w("for ")
+		if s.Pat != nil {
+			p.pattern(s.Pat)
+		} else {
+			p.w(p.nm(s.Name))
+		}
+		p.w(" in ")
 		p.expr(s.Iter, 0)
 		p.w(" ")
 		p.blockBody(s.Body)
@@ -623,6 +643,10 @@ func (p *printer) expr(e syntax.Expr, min int) {
 		p.w(p.nm(e.Name))
 	case *syntax.ListLit:
 		p.seq("[", "]", e.P.Line, len(e.Elems),
+			func(i int) int { return e.Elems[i].At().Line },
+			func(q *printer, i int) { q.expr(e.Elems[i], 0) })
+	case *syntax.TupleLit:
+		p.seq("(", ")", e.P.Line, len(e.Elems),
 			func(i int) int { return e.Elems[i].At().Line },
 			func(q *printer, i int) { q.expr(e.Elems[i], 0) })
 	case *syntax.MapLit:
@@ -848,6 +872,15 @@ func (p *printer) pattern(pat syntax.Pattern) {
 		p.w("_")
 	case *syntax.BindPat:
 		p.w(p.nm(pt.Name))
+	case *syntax.TuplePat:
+		p.w("(")
+		for i, a := range pt.Elems {
+			if i > 0 {
+				p.w(", ")
+			}
+			p.pattern(a)
+		}
+		p.w(")")
 	case *syntax.LitPat:
 		p.expr(pt.Lit, 0)
 	case *syntax.VariantPat:
