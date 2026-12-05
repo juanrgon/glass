@@ -758,9 +758,11 @@ func compareTypes(rep *Report, old, cur *version) {
 			for _, v := range nd.Variants {
 				nv[v.Name] = true
 				if !ov[v.Name] {
-					uses := countVariantArms(cur, v.Name)
-					detail = append(detail, fmt.Sprintf("+ variant %s   named in %d match arm%s (every match on %s must handle it to pass the checker)",
-						v.Name, uses, plural(uses), nd.Name))
+					note := fmt.Sprintf("every match on %s must handle it, so none can miss it", nd.Name)
+					if n := countVariantArms(cur, v.Name); n > 0 {
+						note = fmt.Sprintf("handled by name in %d match arm%s; %s", n, plural(n), note)
+					}
+					detail = append(detail, fmt.Sprintf("+ variant %s   %s", v.Name, note))
 				}
 			}
 			for _, v := range od.Variants {
