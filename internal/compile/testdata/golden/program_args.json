@@ -1,0 +1,12 @@
+{
+  "examples": [
+    {
+      "name": "examples see no environment",
+      "pass": true
+    }
+  ],
+  "main": {
+    "stdout": "hello, Ada\n",
+    "exit_code": 0
+  }
+}

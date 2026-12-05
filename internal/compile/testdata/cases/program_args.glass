@@ -1,0 +1,41 @@
+// main sees the arguments and environment the golden test gives it, and
+// its result is the exit code.
+
+fn flag(args: List[Str], name: Str) -> Option[Str] {
+    for (i, a) in enumerate(args) {
+        if a == name and i + 1 < len(args) {
+            return Option.Some(args[i + 1])
+        }
+    }
+    Option.None
+}
+
+fn greeting() -> Str
+    uses env(GLASS_GOLDEN_GREETING)
+{
+    match env("GLASS_GOLDEN_GREETING") {
+        Some(g) => g
+        None => "hi"
+    }
+}
+
+example "examples see no environment" {
+    expect greeting() == "hi"
+    expect flag(["--name", "Bo"], "--name") == Option.Some("Bo")
+    expect flag([], "--name") == Option.None
+}
+
+fn main(args: List[Str]) -> Int
+    uses console, env(GLASS_GOLDEN_GREETING)
+{
+    match flag(args, "--name") {
+        Some(name) => {
+            print("{greeting()}, {name}")
+            0
+        }
+        None => {
+            print("usage: --name NAME")
+            2
+        }
+    }
+}

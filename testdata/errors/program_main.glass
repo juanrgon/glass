@@ -1,0 +1,21 @@
+fn home() -> Str {
+    match env("HOME") { // ERROR "home calls env, which uses env(HOME), but home does not list it"
+        Some(h) => h
+        None => "/"
+    }
+}
+
+fn path_only() -> Option[Str]
+    uses env(PATH)
+{
+    env("HOME") // ERROR "path_only calls env, which uses env(HOME), but path_only does not list it"
+}
+
+fn any_var(name: Str) -> Option[Str]
+    uses env
+{
+    env(name)
+}
+
+fn main(count: Int) { // ERROR "fn main takes no parameters, or one List[Str] that holds the program's arguments"
+}

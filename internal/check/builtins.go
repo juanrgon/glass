@@ -258,6 +258,11 @@ func init() {
 			c.useEffect(syntax.Effect{Name: "random"}, e.P, "random")
 			return tInt
 		}},
+		"env": {params: []string{"name"}, doc: "Option.Some(value) of an environment variable, or Option.None if it is not set (uses env)", check: func(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {
+			c.argType(a[0], tStr, "name")
+			c.useEffect(syntax.Effect{Name: "env", Arg: literalOr(a[0])}, e.P, "env")
+			return instEnum(c.prelude("Option").(*Enum), []Type{tStr})
+		}},
 		"read_file": {params: []string{"path"}, doc: "read a file (uses fs.read)", check: func(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {
 			c.argType(a[0], tStr, "path")
 			c.useEffect(syntax.Effect{Name: "fs.read", Arg: cleanPath(literalOr(a[0]))}, e.P, "read_file")

@@ -1,0 +1,12 @@
+{
+  "examples": [
+    {
+      "name": "flags are found by name",
+      "pass": true
+    }
+  ],
+  "main": {
+    "stdout": "Hello, Ada!\n",
+    "exit_code": 0
+  }
+}

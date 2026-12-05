@@ -126,8 +126,10 @@ Here is the full list.
 **What code can reach**
 
 - Every function lists its effects with `uses`: `console`, `clock`,
-  `random`, `fs.read`, `fs.write`, `net`, `db.read`, `db.write`. Most
-  can be narrowed, like `net(api.stripe.com)` or `fs.read(data/)`.
+  `random`, `fs.read`, `fs.write`, `net`, `db.read`, `db.write`, `env`.
+  Most can be narrowed, like `net(api.stripe.com)` or `fs.read(data/)`.
+- `main` takes the program's arguments as a parameter,
+  `fn main(args: List[Str])`, so reading them shows in its signature.
 - The list must be exact. A missing effect is an error, and so is an
   extra one, so the list can be trusted both ways.
 - Calling a function means you also use its effects. Adding a network
@@ -189,8 +191,8 @@ Here is the full list.
 - `needs` and `gives` are checked every time the function runs. When one
   fails, the error shows the values involved.
 - `example` blocks run as tests in a sandbox: network and files return
-  errors, the clock reads 0, random numbers are the same every run, and
-  the database starts empty.
+  errors, the clock reads 0, random numbers are the same every run, the
+  database starts empty, and no environment variables are set.
 
 **How code looks**
 

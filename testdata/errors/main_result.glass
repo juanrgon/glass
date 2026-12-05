@@ -1,0 +1,3 @@
+fn main() -> Str { // ERROR "fn main returns (), or an Int exit code, maybe with an error, but this one returns Str"
+    "done"
+}

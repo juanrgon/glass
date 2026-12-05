@@ -434,7 +434,7 @@ func (p *parser) tryPattern() (pat Pattern, ok bool) {
 }
 
 // effectRoots are the first words of the known effects.
-var effectRoots = map[string]bool{"console": true, "clock": true, "random": true, "fs": true, "net": true, "db": true}
+var effectRoots = map[string]bool{"console": true, "clock": true, "random": true, "fs": true, "net": true, "db": true, "env": true}
 
 // effectList parses the effects after uses in a function type or an
 // anonymous function. A comma goes on to another effect only when one
