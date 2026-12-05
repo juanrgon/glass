@@ -121,6 +121,7 @@ func Check(prog *Program) Errors {
 		m.fns = map[string]*FnInfo{}
 		m.types = map[string]Type{}
 		m.units = map[string]bool{}
+		m.consts = map[string]*ConstInfo{}
 	}
 	// Register type names and units first so declarations can refer to
 	// each other in any order.
@@ -231,8 +232,23 @@ func Check(prog *Program) Errors {
 				c.declareFn(fd)
 			}
 		}
+		for _, d := range m.File.Decls {
+			if cd, ok := d.(*syntax.ConstDecl); ok {
+				c.declareConst(cd)
+			}
+		}
 	}
 	c.imports(true)
+	for _, m := range prog.Sorted() {
+		c.mod = m
+		for _, d := range m.File.Decls {
+			if cd, ok := d.(*syntax.ConstDecl); ok {
+				if ci := m.consts[cd.Name]; ci != nil && ci.Decl == cd {
+					c.constType(ci, cd.Start)
+				}
+			}
+		}
+	}
 	for _, m := range prog.Sorted() {
 		c.mod = m
 		for _, d := range m.File.Decls {
@@ -306,10 +322,18 @@ func (c *checker) imports(fns bool) {
 				if fi, ok := src.fns[name]; ok && fi.Module == src {
 					found = true
 					if fns {
-						if _, dup := m.fns[name]; dup {
+						if _, dup := m.fns[name]; dup || m.consts[name] != nil {
 							c.errorf(u.Start, "", "%s is already defined in this file", name)
 						}
 						m.fns[name] = fi
+					}
+				} else if ci, ok := src.consts[name]; ok && ci.Module == src {
+					found = true
+					if fns {
+						if _, dup := m.consts[name]; dup || m.fns[name] != nil {
+							c.errorf(u.Start, "", "%s is already defined in this file", name)
+						}
+						m.consts[name] = ci
 					}
 				} else if fns && !found {
 					c.errorf(u.Start, "", "module %s has no %s", u.Module, name)
@@ -509,6 +533,151 @@ func (c *checker) declareFn(d *syntax.FnDecl) {
 	c.mod.fns[d.Name] = &FnInfo{Decl: d, Type: ft, Module: c.mod, TypeParams: tvs}
 }
 
+func (c *checker) declareConst(d *syntax.ConstDecl) {
+	switch {
+	case c.mod.consts[d.Name] != nil:
+		c.errorf(d.Start, "", "constant %s is declared twice", d.Name)
+		return
+	case c.mod.fns[d.Name] != nil || builtins[d.Name] != nil:
+		c.errorf(d.Start, "pick a different name", "%s is already the name of a function", d.Name)
+		return
+	}
+	c.mod.consts[d.Name] = &ConstInfo{Decl: d, Module: c.mod}
+}
+
+// constType checks a constant the first time it is needed and returns its
+// type. pos is where it was needed, for the error when a constant is built
+// from itself.
+func (c *checker) constType(ci *ConstInfo, pos syntax.Pos) Type {
+	if ci.Type != nil {
+		return ci.Type
+	}
+	d := ci.Decl
+	if ci.checking {
+		c.errorf(pos, "", "constant %s is built from itself", d.Name)
+		return tInvalid
+	}
+	ci.checking = true
+	savedMod, savedFn, savedTP := c.mod, c.fn, c.tparams
+	c.mod, c.tparams = ci.Module, nil
+	c.fn = &fnCtx{name: "constant " + d.Name, scopes: []map[string]*varInfo{{}}}
+	defer func() {
+		c.mod, c.fn, c.tparams = savedMod, savedFn, savedTP
+		ci.checking = false
+	}()
+	var want Type
+	if d.Type != nil {
+		want = c.resolve(d.Type)
+	}
+	if !c.plainData(d.Value) {
+		ci.Type = tInvalid
+		return ci.Type
+	}
+	t := c.expr(d.Value, want)
+	switch {
+	case want != nil:
+		if !assignable(t, want) {
+			c.errorf(d.Value.At(), "", "%s is declared as %s but the value is %s", d.Name, typeStr(want), typeStr(t))
+		}
+		t = want
+	case !complete(t):
+		c.errorf(d.Start, fmt.Sprintf("add a type: const %s: %s = ...", d.Name, exampleType(t)),
+			"cannot tell the full type of %s from %s", d.Name, typeStr(t))
+		t = tInvalid
+	}
+	if holdsFn(t) {
+		c.errorf(d.Start, "", "a constant cannot hold a function, but %s is %s", d.Name, typeStr(t))
+		t = tInvalid
+	}
+	ci.Type = t
+	return t
+}
+
+// plainData reports an error and returns false when a constant's value
+// does more than build data. A constant is read like a literal, so it may
+// use literals, other constants, operators, and records, enum cases,
+// lists, maps and tuples built from them, but not calls or control flow.
+func (c *checker) plainData(e syntax.Expr) bool {
+	bad := func(what string) bool {
+		c.errorf(e.At(), "compute it in a function instead", "a constant holds plain data, so it cannot %s", what)
+		return false
+	}
+	all := func(es ...syntax.Expr) bool {
+		for _, x := range es {
+			if !c.plainData(x) {
+				return false
+			}
+		}
+		return true
+	}
+	switch e := e.(type) {
+	case *syntax.IntLit, *syntax.DecLit, *syntax.BoolLit, *syntax.UnitLit:
+		return true
+	case *syntax.StrLit:
+		return all(e.Exprs...)
+	case *syntax.Name:
+		if c.mod.consts[e.Name] == nil && (c.mod.fns[e.Name] != nil || builtins[e.Name] != nil) {
+			return bad("hold a function")
+		}
+		return true
+	case *syntax.ListLit:
+		return all(e.Elems...)
+	case *syntax.TupleLit:
+		return all(e.Elems...)
+	case *syntax.MapLit:
+		return all(e.Keys...) && all(e.Vals...)
+	case *syntax.Unary:
+		return all(e.X)
+	case *syntax.Binary:
+		return all(e.X, e.Y)
+	case *syntax.FieldExpr:
+		return all(e.X)
+	case *syntax.Index:
+		return all(e.X, e.Index)
+	case *syntax.OkExpr:
+		return all(e.X)
+	case *syntax.ErrExpr:
+		return all(e.X)
+	case *syntax.With:
+		for _, a := range e.Args {
+			if !c.plainData(a.Value) {
+				return false
+			}
+		}
+		return all(e.X)
+	case *syntax.Call:
+		builds := false
+		switch fn := e.Fn.(type) {
+		case *syntax.Name:
+			_, builds = c.mod.types[fn.Name].(*Record)
+		case *syntax.FieldExpr:
+			if n, ok := fn.X.(*syntax.Name); ok {
+				_, builds = c.mod.types[n.Name].(*Enum)
+			}
+		}
+		if !builds {
+			return bad("call functions")
+		}
+		for _, a := range e.Args {
+			if !c.plainData(a.Value) {
+				return false
+			}
+		}
+		return true
+	case *syntax.If:
+		return bad("use if")
+	case *syntax.Match:
+		return bad("use match")
+	case *syntax.Block:
+		return bad("use a block")
+	case *syntax.Lambda:
+		return bad("hold a function")
+	case *syntax.Try:
+		return bad("use try")
+	}
+	return bad("use this expression")
+}
+
 // mentions reports whether t refers to the type parameter tv.
 func mentions(t Type, tv *TypeVar) bool {
 	switch t := t.(type) {
@@ -560,6 +729,9 @@ func (c *checker) define(name string, t Type, mutable bool, pos syntax.Pos) {
 	}
 	if c.mod.fns[name] != nil || builtins[name] != nil {
 		c.errorf(pos, "pick a different name", "%s is already the name of a function", name)
+	}
+	if c.mod.consts[name] != nil {
+		c.errorf(pos, "pick a different name", "%s is already the name of a constant", name)
 	}
 	if prev, _ := c.lookup(name); prev != nil {
 		c.errorf(pos, "pick a new name so readers never have to guess which one is meant",
@@ -884,6 +1056,10 @@ func (c *checker) assign(s *syntax.AssignStmt) {
 	}
 	v, captured := c.lookup(root.Name)
 	switch {
+	case v == nil && c.mod.consts[root.Name] != nil:
+		c.errorf(root.P, fmt.Sprintf("copy it into a variable first: var x = %s", root.Name),
+			"%s is a constant, so it cannot change", root.Name)
+		return
 	case v == nil:
 		c.errorf(root.P, "", "unknown variable %s", root.Name)
 		return
@@ -1258,6 +1434,9 @@ func conversionHint(got, want Type) string {
 func (c *checker) name(e *syntax.Name) Type {
 	if v, _ := c.lookup(e.Name); v != nil {
 		return v.t
+	}
+	if ci := c.mod.consts[e.Name]; ci != nil {
+		return c.constType(ci, e.P)
 	}
 	if fi := c.mod.fns[e.Name]; fi != nil {
 		if len(fi.Decl.Uses) > 0 {
@@ -1897,6 +2076,10 @@ func (c *checker) mutArg(a *syntax.Arg, p param, fname string) {
 	}
 	v, captured := c.lookup(n.Name)
 	if v == nil {
+		if c.mod.consts[n.Name] != nil {
+			c.errorf(n.P, fmt.Sprintf("copy it into a variable first: var x = %s", n.Name),
+				"%s is a constant, so it cannot be passed as mut", n.Name)
+		}
 		return
 	}
 	if captured {

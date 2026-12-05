@@ -273,6 +273,9 @@ func groupable(a, b syntax.Decl) bool {
 	case *syntax.UnitDecl:
 		_, ok := b.(*syntax.UnitDecl)
 		return ok
+	case *syntax.ConstDecl:
+		_, ok := b.(*syntax.ConstDecl)
+		return ok
 	}
 	return false
 }
@@ -285,6 +288,15 @@ func (p *printer) decl(d syntax.Decl) {
 		p.newline(end.Line)
 	case *syntax.UnitDecl:
 		p.w("unit " + d.Name)
+		p.newline(end.Line)
+	case *syntax.ConstDecl:
+		p.w("const " + d.Name)
+		if d.Type != nil {
+			p.w(": ")
+			p.typ(d.Type)
+		}
+		p.w(" = ")
+		p.expr(d.Value, 0)
 		p.newline(end.Line)
 	case *syntax.TypeDecl:
 		p.w("type " + d.Name + typeParams(d.TypeParams) + " {")

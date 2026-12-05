@@ -44,7 +44,10 @@ type gen struct {
 	fnNames   map[*syntax.FnDecl]string
 	fnIdx     map[*syntax.FnDecl]int32
 	decs      map[string]string
-	tmpN      int
+
+	// constNames gives the Go getter of each constant that was read.
+	constNames map[*check.ConstInfo]string
+	tmpN       int
 
 	// Generic functions are written once per set of type arguments, as
 	// calls to them are found.
@@ -117,7 +120,7 @@ func Generate(prog *check.Program, mode Mode) (src string, needHTTP bool, err er
 		typeIDs: map[string]int{}, declared: map[string]bool{},
 		posIdx: map[string]int32{}, fnNames: map[*syntax.FnDecl]string{},
 		fnIdx: map[*syntax.FnDecl]int32{}, decs: map[string]string{},
-		instances: map[string]string{},
+		instances: map[string]string{}, constNames: map[*check.ConstInfo]string{},
 	}
 	return g.program(), g.needHTTP, nil
 }

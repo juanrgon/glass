@@ -42,10 +42,23 @@ type Module struct {
 	Path string
 	File *syntax.File
 
-	fns   map[string]*FnInfo
-	types map[string]Type
-	units map[string]bool
+	fns    map[string]*FnInfo
+	types  map[string]Type
+	units  map[string]bool
+	consts map[string]*ConstInfo
 }
+
+// ConstInfo describes a top-level constant.
+type ConstInfo struct {
+	Decl   *syntax.ConstDecl
+	Type   Type // nil until checked
+	Module *Module
+
+	checking bool
+}
+
+// Const looks up a constant visible in this module, including imports.
+func (m *Module) Const(name string) *ConstInfo { return m.consts[name] }
 
 // FnInfo describes a top-level function.
 type FnInfo struct {

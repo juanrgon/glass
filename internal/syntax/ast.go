@@ -117,6 +117,15 @@ type FnDecl struct {
 	Body       *Block
 }
 
+// ConstDecl names a fixed value: const max_pages = 400. The value is
+// plain data, so a reader sees it right where it is declared.
+type ConstDecl struct {
+	span
+	Name  string
+	Type  *TypeExpr // optional
+	Value Expr
+}
+
 // ExampleDecl is a named example that runs as a test.
 type ExampleDecl struct {
 	span
@@ -129,6 +138,7 @@ func (*UnitDecl) declNode()    {}
 func (*TypeDecl) declNode()    {}
 func (*EnumDecl) declNode()    {}
 func (*FnDecl) declNode()      {}
+func (*ConstDecl) declNode()   {}
 func (*ExampleDecl) declNode() {}
 
 // TypeExpr is a type as written in source.

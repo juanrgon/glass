@@ -98,6 +98,30 @@ so a change through one name never shows up through another.
 A name can't be declared twice in places that can see each other. Inside
 a function, a name means one thing.
 
+## Constants
+
+A `const` at the top of a file names a value that never changes:
+
+```glass
+const free_shipping = 25.00usd
+
+fn ships_free(books: List[Book]) -> Bool {
+    var total = 0.00usd
+    for b in books {
+        total = total + b.price
+    }
+    total >= free_shipping
+}
+```
+
+A constant holds plain data: literals, other constants, operators, and
+lists, maps, tuples, records and enum cases built from them. It can't call
+a function or use `if`, so its value is always right there to read. No
+local name can reuse a constant's name.
+
+When a constant's value changes, `glass review` lists it under BEHAVIOR
+with the old value, the new value and every function that reads it.
+
 ## Loops
 
 `for x in xs` runs once for each item of a list, and `for i in 0..n`

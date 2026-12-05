@@ -146,6 +146,20 @@ func TestSwappedOperandsIsBehavior(t *testing.T) {
 	}
 }
 
+func TestChangedConstantShowsReaders(t *testing.T) {
+	lib := "const limit = 3\n\nfn can_add(n: Int) -> Bool {\n    n < limit\n}\n\nfn other() -> Int {\n    1\n}\n"
+	app := "use lib.{limit}\n\nfn twice() -> Int {\n    limit * 2\n}\n"
+	old := map[string]string{"lib.glass": lib, "app.glass": app}
+	cur := map[string]string{"lib.glass": strings.Replace(lib, "= 3", "= 5", 1), "app.glass": app}
+	rep := review.Compare(old, cur)
+	out := rep.String()
+	if len(rep.Behavior) != 1 || !strings.Contains(out, "before: const limit = 3") ||
+		!strings.Contains(out, "after:  const limit = 5") ||
+		!strings.Contains(out, "read by can_add, twice (app.glass)") {
+		t.Fatalf("got:\n%s", out)
+	}
+}
+
 func TestRemovedEffect(t *testing.T) {
 	old := map[string]string{"a.glass": "fn hi()\n    uses console\n{\n    print(\"hi\")\n}\n"}
 	cur := map[string]string{"a.glass": "fn hi() {\n}\n"}

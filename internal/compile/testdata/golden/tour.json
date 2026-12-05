@@ -17,6 +17,10 @@
       "pass": true
     },
     {
+      "name": "constants",
+      "pass": true
+    },
+    {
       "name": "contracts",
       "pass": true
     },

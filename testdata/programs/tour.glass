@@ -20,6 +20,16 @@ enum LoadError {
     BadNumber(Str)
 }
 
+const free_shipping = 25.00usd
+
+fn ships_free(books: List[Book]) -> Bool {
+    var total = 0.00usd
+    for b in books {
+        total = total + b.price
+    }
+    total >= free_shipping
+}
+
 fn area(s: Shape) -> Int {
     match s {
         Circle(r) => 3 * r * r
@@ -184,6 +194,12 @@ example "mut is visible at the call" {
     var prices = [10.00usd, 20.00usd]
     add_tax(mut prices, 0.10)
     expect prices == [11.00usd, 22.00usd]
+}
+
+example "constants" {
+    let dune = Book(title: "Dune", pages: 412, price: 9.99usd)
+    expect not ships_free([dune])
+    expect ships_free([dune, dune, dune])
 }
 
 example "contracts" {
