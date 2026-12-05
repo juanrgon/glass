@@ -298,6 +298,21 @@ func (f *fnGen) builtin(name string, e *syntax.Call, want check.Type) string {
 		return fmt.Sprintf("%s(%s, %s)", fn, a[0], p)
 	case "random":
 		return fmt.Sprintf("rt.Random(%s, %s, %s)", a[0], a[1], p)
+	case "list_dir", "make_dir", "remove_path", "rename_path", "make_temp_dir", "exec", "exec_live":
+		return f.preludeCall(name, rt, append(a, p))
+	case "is_dir":
+		return fmt.Sprintf("rt.IsDir(%s, %s)", a[0], p)
+	case "eprint":
+		return fmt.Sprintf("rt.Eprint(%s, %s)", g.showExpr(argT(0), a[0]), p)
+	case "sha256":
+		return "rt.Sha256(" + a[0] + ")"
+	case "char_code":
+		return fmt.Sprintf("rt.CharCode(%s, %s)", a[0], p)
+	case "from_char_code":
+		return fmt.Sprintf("rt.FromCharCode(%s, %s)", a[0], p)
+	case "is_letter", "is_digit", "is_upper":
+		call := map[string]string{"is_letter": "IsLetter", "is_digit": "IsDigit", "is_upper": "IsUpper"}[name]
+		return fmt.Sprintf("rt.%s(%s, %s)", call, a[0], p)
 	case "read_file", "write_file", "http_get", "db_get":
 		if name == "http_get" {
 			g.needHTTP = true
@@ -420,9 +435,34 @@ func (f *fnGen) preludeCall(name string, rt check.Type, args []string) string {
 		}
 		return fmt.Sprintf("rt.Err[%s, %s](%s{F0: %s})", okT, errT, g.variant(en, variant), arg)
 	}
+	// kinds turns the error kind a runtime call gave back into a variant
+	// of an IoError or ProcError, or returns ok when there is none.
+	kinds := func(ok string) string {
+		var sb strings.Builder
+		sb.WriteString("\tswitch kind {\n")
+		for _, k := range []string{"NotFound", "Denied", "Failed"} {
+			fmt.Fprintf(&sb, "\tcase %q:\n\t\treturn %s\n", k, v(k, "msg"))
+		}
+		fmt.Fprintf(&sb, "\t}\n\treturn rt.OK[%s, %s](%s)\n", okT, errT, ok)
+		return sb.String()
+	}
 	fn := "bi_" + name
 	g.helper(fn, func(sb *strings.Builder) {
 		switch name {
+		case "list_dir":
+			fmt.Fprintf(sb, "func %s(p string, pos int32) %s {\n\tnames, kind, msg := rt.ListDir(p, pos)\n%s}\n\n", fn, resT, kinds("names"))
+		case "make_dir", "remove_path":
+			call := map[string]string{"make_dir": "MakeDir", "remove_path": "RemovePath"}[name]
+			fmt.Fprintf(sb, "func %s(p string, pos int32) %s {\n\tkind, msg := rt.%s(p, pos)\n%s}\n\n", fn, resT, call, kinds("rt.Unit{}"))
+		case "rename_path":
+			fmt.Fprintf(sb, "func %s(from, to string, pos int32) %s {\n\tkind, msg := rt.RenamePath(from, to, pos)\n%s}\n\n", fn, resT, kinds("rt.Unit{}"))
+		case "make_temp_dir":
+			fmt.Fprintf(sb, "func %s(p string, pos int32) %s {\n\tdir, kind, msg := rt.MakeTempDir(p, pos)\n%s}\n\n", fn, resT, kinds("dir"))
+		case "exec":
+			fmt.Fprintf(sb, "func %s(cmd string, args rt.List[string], env rt.Map[string, string], pos int32) %s {\n\tcode, stdout, stderr, kind, msg := rt.Exec(cmd, args, env, pos)\n%s}\n\n",
+				fn, resT, kinds(okT+"{F_code: code, F_stdout: stdout, F_stderr: stderr}"))
+		case "exec_live":
+			fmt.Fprintf(sb, "func %s(cmd string, args rt.List[string], pos int32) %s {\n\tcode, kind, msg := rt.ExecLive(cmd, args, pos)\n%s}\n\n", fn, resT, kinds("code"))
 		case "parse_int":
 			fmt.Fprintf(sb, "func %s(s string) %s {\n\tif n, ok := rt.ParseInt(s); ok {\n\t\treturn rt.OK[%s, %s](n)\n\t}\n\treturn %s\n}\n\n",
 				fn, resT, okT, errT, v("Invalid", "s"))

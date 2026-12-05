@@ -34,6 +34,18 @@ enum ParseError {
 enum DbError {
 	Missing(Str)
 }
+
+enum ProcError {
+	NotFound(Str)
+	Denied(Str)
+	Failed(Str)
+}
+
+type ProcOutput {
+	code: Int
+	stdout: Str
+	stderr: Str
+}
 `
 
 // Module is one .glass file in a program.

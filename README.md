@@ -126,8 +126,9 @@ Here is the full list.
 **What code can reach**
 
 - Every function lists its effects with `uses`: `console`, `clock`,
-  `random`, `fs.read`, `fs.write`, `net`, `db.read`, `db.write`, `env`.
-  Most can be narrowed, like `net(api.stripe.com)` or `fs.read(data/)`.
+  `random`, `fs.read`, `fs.write`, `net`, `db.read`, `db.write`, `env`,
+  `proc`. Most can be narrowed, like `net(api.stripe.com)`,
+  `fs.read(data/)` or `proc(go)`.
 - `main` takes the program's arguments as a parameter,
   `fn main(args: List[Str])`, so reading them shows in its signature.
 - The list must be exact. A missing effect is an error, and so is an
@@ -192,7 +193,8 @@ Here is the full list.
   fails, the error shows the values involved.
 - `example` blocks run as tests in a sandbox: network and files return
   errors, the clock reads 0, random numbers are the same every run, the
-  database starts empty, and no environment variables are set.
+  database starts empty, no environment variables are set, and other
+  programs can't be run.
 
 **How code looks**
 

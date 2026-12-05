@@ -321,7 +321,16 @@ func init() {
 		"lower":       strFn([]string{"s"}, "lower case", tStr),
 		"lines":       strFn([]string{"s"}, "split text into lines", &List{Elem: tStr}),
 		"chars":       strFn([]string{"s"}, "split text into single characters", &List{Elem: tStr}),
-		"repeat":      {params: []string{"s", "n"}, doc: "s repeated n times", check: repeatCheck},
+		"char_code":   strFn([]string{"c"}, "the Unicode number of a single character", tInt),
+		"from_char_code": {params: []string{"n"}, doc: "the character with Unicode number n", check: func(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {
+			c.argType(a[0], tInt, "n")
+			return tStr
+		}},
+		"is_letter": strFn([]string{"c"}, "whether a single character is a letter", tBool),
+		"is_digit":  strFn([]string{"c"}, "whether a single character is a digit", tBool),
+		"is_upper":  strFn([]string{"c"}, "whether a single character is an upper case letter", tBool),
+		"sha256":    strFn([]string{"s"}, "the SHA-256 hash of s, as 64 hex digits", tStr),
+		"repeat":    {params: []string{"s", "n"}, doc: "s repeated n times", check: repeatCheck},
 		"parse_int": strFn([]string{"s"}, "read an Int from text",
 			&Result{Ok: tInt, Err: nil}),
 		"parse_dec": strFn([]string{"s"}, "read a Dec from text",
@@ -395,6 +404,37 @@ func init() {
 			c.argType(a[1], tStr, "text")
 			c.useEffect(syntax.Effect{Name: "fs.write", Arg: cleanPath(literalOr(a[0]))}, e.P, "write_file")
 			return &Result{Ok: tUnit, Err: c.prelude("IoError")}
+		}},
+		"list_dir": pathFn("list_dir", "the names in a folder, sorted (uses fs.read)", "fs.read",
+			func(c *checker) Type { return &Result{Ok: &List{Elem: tStr}, Err: c.prelude("IoError")} }),
+		"is_dir": pathFn("is_dir", "whether path is a folder (uses fs.read)", "fs.read",
+			func(c *checker) Type { return tBool }),
+		"make_dir": pathFn("make_dir", "make a folder and any folders above it that are missing (uses fs.write)", "fs.write",
+			func(c *checker) Type { return &Result{Ok: tUnit, Err: c.prelude("IoError")} }),
+		"remove_path": pathFn("remove_path", "remove a file, or a folder and everything in it (uses fs.write)", "fs.write",
+			func(c *checker) Type { return &Result{Ok: tUnit, Err: c.prelude("IoError")} }),
+		"make_temp_dir": pathFn("make_temp_dir", "make a new empty folder inside path and return its path (uses fs.write)", "fs.write",
+			func(c *checker) Type { return &Result{Ok: tStr, Err: c.prelude("IoError")} }),
+		"rename_path": {params: []string{"from", "to"}, doc: "move a file or folder (uses fs.write)", check: func(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {
+			c.argType(a[0], tStr, "from")
+			c.argType(a[1], tStr, "to")
+			c.useEffect(syntax.Effect{Name: "fs.write", Arg: cleanPath(literalOr(a[0]))}, e.P, "rename_path")
+			c.useEffect(syntax.Effect{Name: "fs.write", Arg: cleanPath(literalOr(a[1]))}, e.P, "rename_path")
+			return &Result{Ok: tUnit, Err: c.prelude("IoError")}
+		}},
+		"exec": {params: []string{"cmd", "args", "env"}, doc: "run a program and wait for it, with extra environment variables; gives its exit code and output (uses proc)", check: func(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {
+			c.execArgs(e, a, "exec")
+			c.argType(a[2], &Map{Key: tStr, Val: tStr}, "env")
+			return &Result{Ok: c.prelude("ProcOutput"), Err: c.prelude("ProcError")}
+		}},
+		"exec_live": {params: []string{"cmd", "args"}, doc: "run a program with this program's input and output, and give its exit code (uses proc)", check: func(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {
+			c.execArgs(e, a, "exec_live")
+			return &Result{Ok: tInt, Err: c.prelude("ProcError")}
+		}},
+		"eprint": {params: []string{"x"}, doc: "write a line to standard error (uses console)", check: func(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {
+			c.anyValue(a[0])
+			c.useEffect(syntax.Effect{Name: "console"}, e.P, "eprint")
+			return tUnit
 		}},
 		"http_get": {params: []string{"url"}, doc: "fetch a URL (uses net)", check: func(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {
 			c.argType(a[0], tStr, "url")
@@ -596,6 +636,23 @@ func padCheck(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {
 	c.argType(a[0], tStr, "s")
 	c.argType(a[1], tInt, "width")
 	return tStr
+}
+
+// pathFn is a built-in that takes one path and uses a file effect on it.
+func pathFn(name, doc, effect string, ret func(c *checker) Type) *builtin {
+	return &builtin{params: []string{"path"}, doc: doc, check: func(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {
+		c.argType(a[0], tStr, "path")
+		c.useEffect(syntax.Effect{Name: effect, Arg: cleanPath(literalOr(a[0]))}, e.P, name)
+		return ret(c)
+	}}
+}
+
+// execArgs checks the program and arguments of exec and exec_live. The
+// effect names the program when it is written as text, like proc(go).
+func (c *checker) execArgs(e *syntax.Call, a []syntax.Expr, name string) {
+	c.argType(a[0], tStr, "cmd")
+	c.argType(a[1], &List{Elem: tStr}, "args")
+	c.useEffect(syntax.Effect{Name: "proc", Arg: literalOr(a[0])}, e.P, name)
 }
 
 func strFn(params []string, doc string, ret Type) *builtin {

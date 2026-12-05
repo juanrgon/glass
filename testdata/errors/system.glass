@@ -1,0 +1,30 @@
+fn build() -> ProcOutput or ProcError {
+    exec("go", ["build"], [:]) // ERROR "build calls exec, which uses proc(go), but build does not list it"
+}
+
+fn other() -> ProcOutput or ProcError uses proc(go) {
+    exec("git", ["status"], [:]) // ERROR "other calls exec, which uses proc(git), but other does not list it"
+}
+
+fn tidy() -> () or IoError uses fs.write(out/) {
+    remove_path("tmp") // ERROR "tidy calls remove_path, which uses fs.write(tmp), but tidy does not list it"
+}
+
+fn bad_args() -> Int or ProcError uses proc(ls) {
+    exec_live("ls", "-l") // ERROR "args needs List[Str], not Str"
+}
+
+fn not_a_char() -> Int {
+    char_code(5) // ERROR "c needs Str, not Int"
+}
+
+fn quiet() {
+    eprint("x") // ERROR "quiet calls eprint, which uses console, but quiet does not list it"
+}
+
+type ProcError { // ERROR "ProcError is a built-in type"
+    x: Int
+}
+
+fn main() {
+}

@@ -21,6 +21,7 @@ var KnownEffects = map[string]bool{
 	"db.read":  true,
 	"db.write": true,
 	"env":      true,
+	"proc":     true,
 }
 
 // Errors is a list of errors sorted by position.
@@ -531,7 +532,7 @@ func (c *checker) effectList(uses []syntax.Effect) {
 		takesArg, known := KnownEffects[e.Name]
 		switch {
 		case !known:
-			c.errorf(e.Pos, "known effects: console, clock, random, fs.read, fs.write, net, db.read, db.write, env",
+			c.errorf(e.Pos, "known effects: console, clock, random, fs.read, fs.write, net, db.read, db.write, env, proc",
 				"unknown effect %s", e.Name)
 		case e.Arg != "" && !takesArg:
 			c.errorf(e.Pos, "", "%s does not take an argument", e.Name)
