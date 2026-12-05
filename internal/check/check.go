@@ -49,7 +49,6 @@ type fnCtx struct {
 	example  bool
 	contract bool
 	scopes   []map[string]*varInfo
-	names    map[string]syntax.Pos
 }
 
 type checker struct {
@@ -349,14 +348,10 @@ func (c *checker) define(name string, t Type, mutable bool, pos syntax.Pos) {
 	if c.mod.fns[name] != nil || builtins[name] != nil {
 		c.errorf(pos, "pick a different name", "%s is already the name of a function", name)
 	}
-	for f := c.fn; f != nil; f = f.parent {
-		if prev, ok := f.names[name]; ok {
-			c.errorf(pos, "pick a new name so readers never have to guess which one is meant",
-				"%s is already defined on line %d; Glass does not allow shadowing", name, prev.Line)
-			break
-		}
+	if prev, _ := c.lookup(name); prev != nil {
+		c.errorf(pos, "pick a new name so readers never have to guess which one is meant",
+			"%s is already defined on line %d; Glass does not allow shadowing", name, prev.pos.Line)
 	}
-	c.fn.names[name] = pos
 	c.fn.scopes[len(c.fn.scopes)-1][name] = &varInfo{t: t, mutable: mutable, pos: pos}
 }
 
@@ -381,7 +376,7 @@ func (c *checker) checkFn(d *syntax.FnDecl) {
 		return
 	}
 	ft := info.Type
-	ctx := &fnCtx{name: d.Name, uses: d.Uses, used: make([]bool, len(d.Uses)), effects: true, names: map[string]syntax.Pos{}}
+	ctx := &fnCtx{name: d.Name, uses: d.Uses, used: make([]bool, len(d.Uses)), effects: true}
 	if r, ok := ft.Ret.(*Result); ok && d.Err != nil {
 		ctx.ret, ctx.errT = r, r.Err
 	} else {
@@ -438,7 +433,7 @@ func (c *checker) checkFn(d *syntax.FnDecl) {
 }
 
 func (c *checker) checkExample(d *syntax.ExampleDecl) {
-	c.fn = &fnCtx{name: "example", ret: nil, effects: true, example: true, names: map[string]syntax.Pos{}}
+	c.fn = &fnCtx{name: "example", ret: nil, effects: true, example: true}
 	c.push()
 	c.block(d.Body, nil)
 	c.pop()
@@ -1157,7 +1152,7 @@ func (c *checker) lambda(e *syntax.Lambda, want Type) Type {
 	} else if wf, ok := want.(*Fn); ok {
 		ret = wf.Ret
 	}
-	ctx := &fnCtx{name: "this anonymous function", parent: c.fn, ret: ret, names: map[string]syntax.Pos{}}
+	ctx := &fnCtx{name: "this anonymous function", parent: c.fn, ret: ret}
 	if r, ok := ret.(*Result); ok {
 		ctx.errT = r.Err
 	}

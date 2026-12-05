@@ -39,6 +39,13 @@ func Normalized(d *syntax.FnDecl, ren map[string]string) string {
 	return p.sb.String()
 }
 
+// DeclRenamed formats a declaration without comments, renaming names by ren.
+func DeclRenamed(d syntax.Decl, ren map[string]string) string {
+	p := &printer{ren: ren}
+	p.decl(d)
+	return p.sb.String()
+}
+
 // Body formats only the statements of a function body, without comments.
 func Body(d *syntax.FnDecl) string {
 	p := &printer{}

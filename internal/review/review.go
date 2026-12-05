@@ -271,7 +271,10 @@ func Compare(oldFiles, newFiles map[string]string) *Report {
 	renames := findRenames(old, cur)
 	compareFns(rep, old, cur, renames)
 	compareTypes(rep, old, cur)
-	compareExamples(rep, old, cur)
+	compareExamples(rep, old, cur, renames)
+	for _, items := range [][]Item{rep.Signatures, rep.Types, rep.Examples, rep.Behavior, rep.Safe} {
+		sortItems(items)
+	}
 	return rep
 }
 
@@ -325,12 +328,39 @@ func findRenames(old, cur *version) map[string]string {
 // in the order they are defined, and with renamed functions mapped back
 // to their old names.
 func normalize(d *syntax.FnDecl, fnRenames map[string]string) string {
+	return format.Normalized(d, renameMap(localDefs(d.Params, d.Gives, d.Body), fnRenames))
+}
+
+// normalizeExample does the same for an example block.
+func normalizeExample(d *syntax.ExampleDecl, fnRenames map[string]string) string {
+	return format.DeclRenamed(d, renameMap(localDefs(nil, nil, d.Body), fnRenames))
+}
+
+func renameMap(defs []string, fnRenames map[string]string) map[string]string {
+	ren := map[string]string{}
+	for k, v := range fnRenames {
+		ren[k] = v
+	}
+	locals := map[string]bool{}
+	for _, name := range defs {
+		if name == "_" || locals[name] {
+			continue
+		}
+		locals[name] = true
+		ren[name] = fmt.Sprintf("v%d", len(locals))
+	}
+	return ren
+}
+
+// localDefs lists every local name a function defines, in source order:
+// parameters, let and var, for, lambda parameters and pattern names.
+func localDefs(params []syntax.Param, gives []syntax.Gives, body *syntax.Block) []string {
 	type def struct {
 		name string
 		pos  syntax.Pos
 	}
 	var defs []def
-	for _, p := range d.Params {
+	for _, p := range params {
 		defs = append(defs, def{p.Name, p.Pos})
 	}
 	var addPat func(p syntax.Pattern)
@@ -344,12 +374,12 @@ func normalize(d *syntax.FnDecl, fnRenames map[string]string) string {
 			}
 		}
 	}
-	for _, g := range d.Gives {
+	for _, g := range gives {
 		if g.Pat != nil {
 			addPat(g.Pat)
 		}
 	}
-	syntax.InspectAll(d.Body, func(e syntax.Expr) bool {
+	syntax.InspectAll(body, func(e syntax.Expr) bool {
 		switch e := e.(type) {
 		case *syntax.Lambda:
 			for _, p := range e.Params {
@@ -373,19 +403,11 @@ func normalize(d *syntax.FnDecl, fnRenames map[string]string) string {
 		a, b := defs[i].pos, defs[j].pos
 		return a.Line < b.Line || (a.Line == b.Line && a.Col < b.Col)
 	})
-	ren := map[string]string{}
-	for k, v := range fnRenames {
-		ren[k] = v
-	}
-	locals := map[string]bool{}
+	var out []string
 	for _, df := range defs {
-		if df.name == "_" || locals[df.name] {
-			continue
-		}
-		locals[df.name] = true
-		ren[df.name] = fmt.Sprintf("v%d", len(locals))
+		out = append(out, df.name)
 	}
-	return format.Normalized(d, ren)
+	return out
 }
 
 // localRenames lists local names that differ between two versions of a
@@ -401,20 +423,41 @@ func localRenames(a, b *syntax.FnDecl) []string {
 	return out
 }
 
-func names(d *syntax.FnDecl) []string {
+func names(d *syntax.FnDecl) []string { return localDefs(d.Params, d.Gives, d.Body) }
+
+// callsRenamed lists renamed functions that body calls, as "old → new".
+func callsRenamed(body *syntax.Block, renames map[string]string) []string {
+	seen := map[string]bool{}
 	var out []string
-	for _, p := range d.Params {
-		out = append(out, p.Name)
-	}
-	syntax.InspectAll(d.Body, func(e syntax.Expr) bool { return true }, func(s syntax.Stmt) {
-		switch s := s.(type) {
-		case *syntax.LetStmt:
-			out = append(out, s.Name)
-		case *syntax.ForStmt:
-			out = append(out, s.Name)
+	syntax.Inspect(body, func(e syntax.Expr) bool {
+		if n, ok := e.(*syntax.Name); ok {
+			if old, ok := renames[n.Name]; ok && !seen[n.Name] {
+				seen[n.Name] = true
+				out = append(out, old+" → "+n.Name)
+			}
 		}
+		return true
 	})
+	sort.Strings(out)
 	return out
+}
+
+// sortItems orders items by file, then line.
+func sortItems(items []Item) {
+	key := func(w string) (string, int) {
+		file, line, _ := strings.Cut(w, ":")
+		n := 0
+		fmt.Sscanf(line, "%d", &n)
+		return file, n
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		fi, li := key(items[i].Where)
+		fj, lj := key(items[j].Where)
+		if fi != fj {
+			return fi < fj
+		}
+		return li < lj
+	})
 }
 
 func signature(d *syntax.FnDecl) string {
@@ -542,14 +585,17 @@ func compareFns(rep *Report, old, cur *version, renames map[string]string) {
 			// Only the signature or contract changed; reported above.
 		case sameShape:
 			detail := localRenames(of.decl, nf.decl)
-			msg := "only names changed"
+			var parts []string
 			if len(detail) > 0 {
-				msg += ": " + strings.Join(detail, ", ")
+				parts = append(parts, "local names changed: "+strings.Join(detail, ", "))
 			}
-			if len(renames) > 0 && len(detail) == 0 {
-				msg = "only calls to renamed functions changed"
+			if called := callsRenamed(nf.decl.Body, renames); len(called) > 0 {
+				parts = append(parts, "now calls "+strings.Join(called, ", "))
 			}
-			rep.Safe = append(rep.Safe, Item{Where: w, Text: label, Detail: []string{msg}})
+			if len(parts) == 0 {
+				parts = []string{"only names changed"}
+			}
+			rep.Safe = append(rep.Safe, Item{Where: w, Text: label, Detail: parts})
 		default:
 			add, del := lineDiff(strings.Split(oldText, "\n"), strings.Split(newText, "\n"))
 			rep.Behavior = append(rep.Behavior, Item{Where: w, Text: label, Detail: []string{fmt.Sprintf("body changed: +%d -%d lines", add, del)}})
@@ -713,7 +759,8 @@ func compareTypes(rep *Report, old, cur *version) {
 				nv[v.Name] = true
 				if !ov[v.Name] {
 					uses := countVariantArms(cur, v.Name)
-					detail = append(detail, fmt.Sprintf("+ variant %s   handled by name in %d match arm%s; the checker made every match handle it", v.Name, uses, plural(uses)))
+					detail = append(detail, fmt.Sprintf("+ variant %s   named in %d match arm%s (every match on %s must handle it to pass the checker)",
+						v.Name, uses, plural(uses), nd.Name))
 				}
 			}
 			for _, v := range od.Variants {
@@ -762,7 +809,7 @@ func countVariantArms(v *version, variant string) int {
 	return n
 }
 
-func compareExamples(rep *Report, old, cur *version) {
+func compareExamples(rep *Report, old, cur *version, renames map[string]string) {
 	status := func(r *interp.ExampleResult) string {
 		switch {
 		case r == nil:
@@ -781,21 +828,28 @@ func compareExamples(rep *Report, old, cur *version) {
 			rep.Examples = append(rep.Examples, Item{Where: w, Text: "+ " + name + " " + status(n.result)})
 			continue
 		}
-		changed := format.Decl(o.decl) != format.Decl(n.decl)
-		os, ns := status(o.result), status(n.result)
+		changed := normalizeExample(o.decl, nil) != normalizeExample(n.decl, renames)
+		oldStatus, newStatus := status(o.result), status(n.result)
 		switch {
-		case os != ns:
-			it := Item{Where: w, Text: fmt.Sprintf("%s %s → %s", mark(ns), name, ns)}
-			if n.result != nil && !n.result.Pass && len(n.result.Errors) > 0 {
-				it.Detail = append(it.Detail, firstLine(n.result.Errors[0]))
+		case oldStatus != newStatus:
+			it := Item{Where: w, Text: fmt.Sprintf("%s %s → %s", mark(newStatus), name, newStatus)}
+			if n.result != nil && !n.result.Pass {
+				for _, e := range n.result.Errors {
+					it.Detail = append(it.Detail, errorLines(e, 3)...)
+				}
 			}
 			if changed {
 				it.Detail = append(it.Detail, "the example itself was also edited")
+			} else {
+				it.Detail = append(it.Detail, "the example did not change, so the code under it did")
 			}
 			rep.Examples = append(rep.Examples, it)
 		case changed:
-			rep.Examples = append(rep.Examples, Item{Where: w, Text: fmt.Sprintf("~ %s changed what it expects (still %s)", name, ns),
-				Detail: diffLines(expects(o.decl), expects(n.decl))})
+			detail := diffLines(expects(o.decl), expects(n.decl))
+			if len(detail) == 0 {
+				detail = []string{"its setup changed; its expect lines did not"}
+			}
+			rep.Examples = append(rep.Examples, Item{Where: w, Text: fmt.Sprintf("~ %s was edited (still %s)", name, newStatus), Detail: detail})
 		}
 	}
 	for _, k := range sortedKeys(old.examples) {
@@ -813,21 +867,33 @@ func mark(status string) string {
 	return "✗"
 }
 
-func firstLine(s string) string {
-	s, _, _ = strings.Cut(s, "\n")
-	if i := strings.Index(s, ": "); i >= 0 && strings.Contains(s[:i], ".glass") {
-		return s[i+2:]
+// errorLines returns the first max lines of an error, without the
+// file position prefix on the first line.
+func errorLines(s string, max int) []string {
+	lines := strings.Split(s, "\n")
+	if i := strings.Index(lines[0], ": "); i >= 0 && strings.Contains(lines[0][:i], ".glass") {
+		lines[0] = lines[0][i+2:]
 	}
-	return s
+	if len(lines) > max {
+		lines = lines[:max]
+	}
+	for i := range lines {
+		lines[i] = strings.TrimSpace(lines[i])
+		if i > 0 {
+			lines[i] = "  " + lines[i]
+		}
+	}
+	return lines
 }
 
+// expects lists every expect line in an example, nested ones included.
 func expects(d *syntax.ExampleDecl) []string {
 	var out []string
-	for _, s := range d.Body.Stmts {
+	syntax.InspectAll(d.Body, func(syntax.Expr) bool { return true }, func(s syntax.Stmt) {
 		if e, ok := s.(*syntax.ExpectStmt); ok {
 			out = append(out, "expect "+format.Expr(e.Cond))
 		}
-	}
+	})
 	return out
 }
 
