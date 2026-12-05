@@ -1410,7 +1410,7 @@ func (f *fnGen) callUser(e *syntax.Call, fi *check.FnInfo) string {
 		a := e.Args[k]
 		pt := ft.Params[idx[k]]
 		if a.Mut {
-			return f.lookup(a.Value.(*syntax.Name).Name).addr()
+			return f.lvalue(a.Value)
 		}
 		return f.val(a.Value, pt)
 	})

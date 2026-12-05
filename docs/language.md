@@ -122,6 +122,15 @@ fn add_tax(mut prices: List[Dec[usd]], rate: Dec) {
     add_tax(mut prices, 0.10)
 ```
 
+A field of a variable can be passed as `mut` too:
+
+```glass
+    add_tax(mut order.prices, 0.10)
+```
+
+Two `mut` arguments in one call can't reach the same value, so
+`f(mut order, mut order.prices)` is an error.
+
 Records and lists are values. Assigning one to another name makes a copy,
 so a change through one name never shows up through another.
 

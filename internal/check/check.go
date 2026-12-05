@@ -2052,6 +2052,7 @@ func (c *checker) solved(params []*TypeVar, binds map[*TypeVar]Type, pos syntax.
 // generic function, binds holds its type parameters and collects what
 // each argument says about them.
 func (c *checker) args(e *syntax.Call, fname string, ps []param, named bool, binds map[*TypeVar]Type) {
+	c.mutOverlap(e.Args)
 	vals := make([]*syntax.Arg, len(ps))
 	sawNamed := false
 	for k := range e.Args {
@@ -2152,9 +2153,9 @@ func (c *checker) mutArg(a *syntax.Arg, p param, fname string) {
 	if !a.Mut {
 		return
 	}
-	n, ok := a.Value.(*syntax.Name)
+	n, ok := mutRoot(a.Value)
 	if !ok {
-		c.errorf(a.Value.At(), "", "only a variable can be passed as mut")
+		c.errorf(a.Value.At(), "", "only a variable, or a field of one, can be passed as mut")
 		return
 	}
 	v, captured := c.lookup(n.Name)
@@ -2172,9 +2173,72 @@ func (c *checker) mutArg(a *syntax.Arg, p param, fname string) {
 	}
 }
 
+// mutRoot returns the variable a mut argument changes. A mut argument is
+// a variable or a field path inside one, like st.out. List elements are
+// not allowed: another argument could grow the list and move them.
+func mutRoot(e syntax.Expr) (*syntax.Name, bool) {
+	switch e := e.(type) {
+	case *syntax.Name:
+		return e, true
+	case *syntax.FieldExpr:
+		return mutRoot(e.X)
+	}
+	return nil, false
+}
+
+// mutPath is a mut argument as a path of names, like ["st", "out"].
+func mutPath(e syntax.Expr) []string {
+	switch e := e.(type) {
+	case *syntax.Name:
+		return []string{e.Name}
+	case *syntax.FieldExpr:
+		if p := mutPath(e.X); p != nil {
+			return append(p, e.Name)
+		}
+	}
+	return nil
+}
+
+// mutOverlap reports two mut arguments of one call that reach the same
+// value, like f(mut st, mut st.out). The callee would see one change
+// through the other, so values would stop acting like values.
+func (c *checker) mutOverlap(args []syntax.Arg) {
+	var seen [][]string
+	for _, a := range args {
+		if !a.Mut {
+			continue
+		}
+		p := mutPath(a.Value)
+		if p == nil {
+			continue
+		}
+		for _, q := range seen {
+			if pathPrefix(p, q) || pathPrefix(q, p) {
+				c.errorf(a.Value.At(), "pass each value as mut only once",
+					"%s and %s are the same value, or one holds the other, so they cannot both be passed as mut",
+					strings.Join(q, "."), strings.Join(p, "."))
+				break
+			}
+		}
+		seen = append(seen, p)
+	}
+}
+
+func pathPrefix(a, b []string) bool {
+	if len(a) > len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
 func exprName(e syntax.Expr) string {
-	if n, ok := e.(*syntax.Name); ok {
-		return n.Name
+	if p := mutPath(e); p != nil {
+		return strings.Join(p, ".")
 	}
 	return "x"
 }

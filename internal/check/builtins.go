@@ -445,6 +445,7 @@ func (c *checker) callBuiltin(e *syntax.Call, name string, b *builtin, want Type
 		}
 		return tInvalid
 	}
+	c.mutOverlap(e.Args)
 	var args []syntax.Expr
 	for i, a := range e.Args {
 		if a.Name != "" {

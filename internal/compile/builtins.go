@@ -46,7 +46,7 @@ func (f *fnGen) builtin(name string, e *syntax.Call, want check.Type) string {
 		return f.seq(len(e.Args), func(i int) string {
 			a := e.Args[i]
 			if a.Mut {
-				return f.lookup(a.Value.(*syntax.Name).Name).addr()
+				return f.lvalue(a.Value)
 			}
 			var w check.Type
 			if i < len(wants) {
@@ -83,7 +83,7 @@ func (f *fnGen) builtin(name string, e *syntax.Call, want check.Type) string {
 	case "push":
 		a, nv = f.seq(2, func(i int) string {
 			if i == 0 {
-				return f.lookup(e.Args[0].Value.(*syntax.Name).Name).addr()
+				return f.lvalue(e.Args[0].Value)
 			}
 			return f.val(e.Args[1].Value, elemOf(0))
 		})
@@ -102,7 +102,7 @@ func (f *fnGen) builtin(name string, e *syntax.Call, want check.Type) string {
 		a, nv = f.seq(3, func(i int) string {
 			switch i {
 			case 0:
-				return f.lookup(e.Args[0].Value.(*syntax.Name).Name).addr()
+				return f.lvalue(e.Args[0].Value)
 			case 1:
 				return f.expr(e.Args[1].Value, nil)
 			}

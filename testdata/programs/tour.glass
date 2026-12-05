@@ -52,6 +52,10 @@ fn read_count(text: Str) -> Int or LoadError {
     ok(n)
 }
 
+type Order {
+    prices: List[Dec[usd]]
+}
+
 fn add_tax(mut prices: List[Dec[usd]], rate: Dec) {
     for i in 0..len(prices) {
         prices[i] = prices[i] + prices[i] * rate
@@ -202,6 +206,9 @@ example "mut is visible at the call" {
     var prices = [10.00usd, 20.00usd]
     add_tax(mut prices, 0.10)
     expect prices == [11.00usd, 22.00usd]
+    var order = Order(prices: [5.00usd])
+    add_tax(mut order.prices, 0.10)
+    expect order.prices == [5.50usd]
 }
 
 example "constants" {
