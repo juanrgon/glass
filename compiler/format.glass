@@ -318,11 +318,12 @@ fn print_file(mut p: Printer, f: File) {
         if k > 0 {
             let prev = f.decls[k - 1]
             let prev_end = decl_span(prev).end_pos
-            if not groupable(prev, d) or start.line > prev_end.line + 1 or has_comment_between(
+            let gap = start.line > prev_end.line + 1 or has_comment_between(
                 p,
                 prev_end.line,
                 start.line,
-            ) {
+            )
+            if not groupable(prev, d) or gap {
                 w(mut p, "\n")
             }
         }
@@ -390,8 +391,7 @@ fn decl(mut p: Printer, d: Decl) {
                     w(mut p, ": ")
                     typ(mut p, t)
                 }
-                None => {
-                }
+                None => ()
             }
             w(mut p, " = ")
             expr(mut p, c.value, 0)
@@ -484,12 +484,10 @@ fn fn_header(mut p: Printer, d: DFn) {
                     w(mut p, " or ")
                     typ(mut p, et)
                 }
-                None => {
-                }
+                None => ()
             }
         }
-        None => {
-        }
+        None => ()
     }
     if len(d.effects) == 0 and len(d.needs_list) == 0 and len(d.gives_list) == 0 {
         w(mut p, " ")
@@ -523,8 +521,7 @@ fn fn_header(mut p: Printer, d: DFn) {
                 pattern(mut p, pat)
                 w(mut p, " => ")
             }
-            None => {
-            }
+            None => ()
         }
         expr(mut p, g.cond, 0)
         newline(mut p, line)
@@ -603,8 +600,7 @@ fn typ(mut p: Printer, t: TypeExpr) {
         w(mut p, ") -> ")
         match t.ret {
             Some(r) => typ(mut p, r)
-            None => {
-            }
+            None => ()
         }
         w(mut p, uses_suffix(t.effects))
     } else {
@@ -659,8 +655,7 @@ fn stmt(mut p: Printer, s: Stmt) {
                     w(mut p, ": ")
                     typ(mut p, t)
                 }
-                None => {
-                }
+                None => ()
             }
             w(mut p, " = ")
             expr(mut p, l.value, 0)
@@ -679,8 +674,7 @@ fn stmt(mut p: Printer, s: Stmt) {
                     w(mut p, " ")
                     expr(mut p, x, 0)
                 }
-                None => {
-                }
+                None => ()
             }
         }
         For(fs) => {
@@ -786,13 +780,13 @@ fn expr(mut p: Printer, e: Expr, min_prec: Int) {
         Name(n) => w(mut p, nm(p, n.name))
         ListLit(l) => seq(mut p, "[", "]", l.pos.line, SeqItems.Exprs(l.elems))
         TupleLit(l) => seq(mut p, "(", ")", l.pos.line, SeqItems.Exprs(l.elems))
-        MapLit(m) => if len(m.map_keys) == 0 { w(mut p, "[:]") } else { seq(
-            mut p,
-            "[",
-            "]",
-            m.pos.line,
-            SeqItems.Entries(m),
-        ) }
+        MapLit(m) => {
+            if len(m.map_keys) == 0 {
+                w(mut p, "[:]")
+            } else {
+                seq(mut p, "[", "]", m.pos.line, SeqItems.Entries(m))
+            }
+        }
         Ok(o) => {
             w(mut p, "ok(")
             if not is_unit_lit(o.x) {
@@ -864,8 +858,7 @@ fn expr(mut p: Printer, e: Expr, min_prec: Int) {
                         w(mut p, " if ")
                         expr(mut p, g, 0)
                     }
-                    None => {
-                    }
+                    None => ()
                 }
                 if arm.reason != "" {
                     w(mut p, " because " + quote(arm.reason))
@@ -887,8 +880,7 @@ fn expr(mut p: Printer, e: Expr, min_prec: Int) {
                     w(mut p, " -> ")
                     typ(mut p, r)
                 }
-                None => {
-                }
+                None => ()
             }
             w(mut p, uses_suffix(l.effects))
             w(mut p, " ")
@@ -902,8 +894,7 @@ fn expr(mut p: Printer, e: Expr, min_prec: Int) {
                     w(mut p, " else ")
                     expr(mut p, el, prec_postfix)
                 }
-                None => {
-                }
+                None => ()
             }
         }
         With(wx) => {
@@ -936,12 +927,10 @@ fn if_expr(mut p: Printer, e: EIf, is_stmt: Bool) {
             match el {
                 If(next) => if_expr(mut p, next, is_stmt)
                 Block(b) => if inline { inline_block(mut p, b) } else { block_body(mut p, b) }
-                _ because "the parser only puts an if or a block after else" => {
-                }
+                _ because "the parser only puts an if or a block after else" => ()
             }
         }
-        None => {
-        }
+        None => ()
     }
 }
 
@@ -1026,8 +1015,7 @@ fn inline_block(mut p: Printer, b: EBlock) {
     w(mut p, "\{ ")
     match b.stmts[0] {
         ExprStmt(es) => expr(mut p, es.x, 0)
-        _ because "callers check simple_block first" => {
-        }
+        _ because "callers check simple_block first" => ()
     }
     w(mut p, " \}")
 }
