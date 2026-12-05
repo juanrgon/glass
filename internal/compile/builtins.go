@@ -276,7 +276,7 @@ func (f *fnGen) builtin(name string, e *syntax.Call, want check.Type) string {
 		if name == "floor" {
 			fn = "rt.FloorD"
 		}
-		return fmt.Sprintf("%s(%s, %q, %s)", fn, a[0], unit, p)
+		return fmt.Sprintf("%s(%s, %s, %s)", fn, a[0], syntax.Quote(unit), p)
 	case "div":
 		return fmt.Sprintf("rt.DivI(%s, %s, %s)", a[0], a[1], p)
 	case "abs":
@@ -441,7 +441,7 @@ func (f *fnGen) preludeCall(name string, rt check.Type, args []string) string {
 		var sb strings.Builder
 		sb.WriteString("\tswitch kind {\n")
 		for _, k := range []string{"NotFound", "Denied", "Failed"} {
-			fmt.Fprintf(&sb, "\tcase %q:\n\t\treturn %s\n", k, v(k, "msg"))
+			fmt.Fprintf(&sb, "\tcase %s:\n\t\treturn %s\n", syntax.Quote(k), v(k, "msg"))
 		}
 		fmt.Fprintf(&sb, "\t}\n\treturn rt.OK[%s, %s](%s)\n", okT, errT, ok)
 		return sb.String()

@@ -152,7 +152,7 @@ func Load(read Reader, entry string) (*Program, error) {
 		if err != nil {
 			if from != nil {
 				return nil, &syntax.Error{File: fromFile, Pos: from.Start,
-					Msg:  fmt.Sprintf("cannot find module %q", from.Module),
+					Msg:  "cannot find module " + syntax.Quote(from.Module),
 					Hint: fmt.Sprintf("expected a file named %s next to this one", path.Base(p))}
 			}
 			return nil, err

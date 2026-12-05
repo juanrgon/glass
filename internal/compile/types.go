@@ -2,10 +2,10 @@ package compile
 
 import (
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/juanrgon/glass/internal/check"
+	"github.com/juanrgon/glass/internal/syntax"
 )
 
 // Every Glass type maps to one Go type:
@@ -354,12 +354,12 @@ func (g *gen) reprOrKey(t check.Type, exact bool) string {
 		case *check.Basic:
 			switch t.Name {
 			case "Int":
-				fmt.Fprintf(sb, "\treturn rt.ReprInt(v, %q)\n", t.Unit)
+				fmt.Fprintf(sb, "\treturn rt.ReprInt(v, %s)\n", syntax.Quote(t.Unit))
 			case "Dec":
 				if exact {
 					sb.WriteString("\treturn rt.DecKey(v)\n")
 				} else {
-					fmt.Fprintf(sb, "\treturn rt.ReprDec(v, %q)\n", t.Unit)
+					fmt.Fprintf(sb, "\treturn rt.ReprDec(v, %s)\n", syntax.Quote(t.Unit))
 				}
 			case "Str":
 				sb.WriteString("\treturn rt.ReprStr(v)\n")
@@ -395,13 +395,13 @@ func (g *gen) reprOrKey(t check.Type, exact bool) string {
 			parts = append(parts, `")"`)
 			fmt.Fprintf(sb, "\treturn %s\n", strings.Join(parts, " + "))
 		case *check.Record:
-			parts := []string{strconv.Quote(t.Name + "(")}
+			parts := []string{syntax.Quote(t.Name + "(")}
 			for i, f := range t.Fields() {
 				sep := ", "
 				if i == 0 {
 					sep = ""
 				}
-				parts = append(parts, strconv.Quote(sep+f.Name+": "), sub(f.Type)+"(v.F_"+f.Name+")")
+				parts = append(parts, syntax.Quote(sep+f.Name+": "), sub(f.Type)+"(v.F_"+f.Name+")")
 			}
 			parts = append(parts, `")"`)
 			fmt.Fprintf(sb, "\treturn %s\n", strings.Join(parts, " + "))
@@ -411,10 +411,10 @@ func (g *gen) reprOrKey(t check.Type, exact bool) string {
 				fmt.Fprintf(sb, "\tcase %s:\n", g.variant(t, vr.Name))
 				label := t.ReprName() + "." + vr.Name
 				if len(vr.Payload) == 0 {
-					fmt.Fprintf(sb, "\t\treturn %q\n", label)
+					fmt.Fprintf(sb, "\t\treturn %s\n", syntax.Quote(label))
 					continue
 				}
-				parts := []string{strconv.Quote(label + "(")}
+				parts := []string{syntax.Quote(label + "(")}
 				for k, p := range vr.Payload {
 					if k > 0 {
 						parts = append(parts, `", "`)
@@ -442,7 +442,7 @@ func (g *gen) showExpr(t check.Type, x string) string {
 		case "Str":
 			return x
 		case "Int":
-			return fmt.Sprintf("rt.ReprInt(%s, %q)", x, b.Unit)
+			return fmt.Sprintf("rt.ReprInt(%s, %s)", x, syntax.Quote(b.Unit))
 		}
 	}
 	return g.reprFn(t) + "(" + x + ")"

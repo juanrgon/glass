@@ -107,7 +107,7 @@ func (p *parser) accept(text string) bool {
 func (p *parser) expect(text string) Token {
 	if !p.is(text) {
 		t := p.peek()
-		p.fail(t.Pos, "", "expected %q but found %s", text, t)
+		p.fail(t.Pos, "", "expected %s but found %s", Quote(text), t)
 	}
 	return p.next()
 }
@@ -123,7 +123,7 @@ func (p *parser) expectKind(k Kind) Token {
 func (p *parser) ident() Token {
 	t := p.peek()
 	if t.Kind == Keyword {
-		p.fail(t.Pos, "", "%q is a reserved word and cannot be used as a name", t.Text)
+		p.fail(t.Pos, "", "%s is a reserved word and cannot be used as a name", Quote(t.Text))
 	}
 	return p.expectKind(Ident)
 }

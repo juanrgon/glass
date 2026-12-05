@@ -16,6 +16,7 @@ import (
 	"github.com/juanrgon/glass/internal/compile"
 	"github.com/juanrgon/glass/internal/format"
 	"github.com/juanrgon/glass/internal/review"
+	"github.com/juanrgon/glass/internal/syntax"
 )
 
 // version is set at build time with -ldflags.
@@ -68,7 +69,7 @@ func main() {
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 	default:
-		fmt.Fprintf(os.Stderr, "glass: unknown command %q\n\n%s", cmd, usage)
+		fmt.Fprintf(os.Stderr, "glass: unknown command %s\n\n%s", syntax.Quote(cmd), usage)
 		code = 2
 	}
 	os.Exit(code)

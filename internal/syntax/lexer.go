@@ -76,7 +76,7 @@ func (t Token) String() string {
 	case String:
 		return "string"
 	}
-	return fmt.Sprintf("%q", t.Text+t.Unit)
+	return Quote(t.Text + t.Unit)
 }
 
 // Comment is a // comment. Trailing is true when code comes before it on
@@ -381,5 +381,5 @@ func (lx *lexer) punct() error {
 	case '\'':
 		return lx.errf(p, "strings use double quotes")
 	}
-	return lx.errf(p, "unexpected character %q", r)
+	return lx.errf(p, "unexpected character %s", QuoteRune(r))
 }

@@ -137,7 +137,7 @@ func (g *gen) pos(file string, p syntax.Pos) string {
 	}
 	n := int32(len(g.positions))
 	g.posIdx[k] = n
-	g.positions = append(g.positions, fmt.Sprintf("{%q, %d, %d}", file, p.Line, p.Col))
+	g.positions = append(g.positions, fmt.Sprintf("{%s, %d, %d}", syntax.Quote(file), p.Line, p.Col))
 	return strconv.Itoa(int(n))
 }
 
@@ -145,13 +145,13 @@ func (g *gen) pos(file string, p syntax.Pos) string {
 func (g *gen) addFn(name, file string, uses []syntax.Effect) int32 {
 	var effs []string
 	for _, u := range uses {
-		effs = append(effs, fmt.Sprintf("{%q, %q}", u.Name, u.Arg))
+		effs = append(effs, fmt.Sprintf("{%s, %s}", syntax.Quote(u.Name), syntax.Quote(u.Arg)))
 	}
 	use := "nil"
 	if len(effs) > 0 {
 		use = "[]rt.Effect{" + strings.Join(effs, ", ") + "}"
 	}
-	g.fnInfos = append(g.fnInfos, fmt.Sprintf("{%q, %q, %s}", name, file, use))
+	g.fnInfos = append(g.fnInfos, fmt.Sprintf("{%s, %s, %s}", syntax.Quote(name), syntax.Quote(file), use))
 	return int32(len(g.fnInfos) - 1)
 }
 
@@ -161,7 +161,7 @@ func (g *gen) dec(text string) string {
 	}
 	n := fmt.Sprintf("_dec%d", len(g.decs))
 	g.decs[text] = n
-	fmt.Fprintf(&g.consts, "var %s = rt.DecLit(%q)\n", n, text)
+	fmt.Fprintf(&g.consts, "var %s = rt.DecLit(%s)\n", n, syntax.Quote(text))
 	return n
 }
 
@@ -212,8 +212,8 @@ func (g *gen) program() string {
 		} else {
 			fmt.Fprintf(&body, "\t\treturn \"\", rt.ExitCode(%s, %s)\n", val, pos)
 		}
-		fmt.Fprintf(&main, "func main() {\n\trt.Init(positions, fns)\n\tos.Exit(rt.RunMain(%q, func() (string, int) {\n\t\tr := %s\n%s\t}))\n}\n",
-			entry.Path, call, body.String())
+		fmt.Fprintf(&main, "func main() {\n\trt.Init(positions, fns)\n\tos.Exit(rt.RunMain(%s, func() (string, int) {\n\t\tr := %s\n%s\t}))\n}\n",
+			syntax.Quote(entry.Path), call, body.String())
 	case Tests:
 		var exs []string
 		n := 0
@@ -225,10 +225,10 @@ func (g *gen) program() string {
 			name := fmt.Sprintf("ex%d", n)
 			n++
 			g.exampleDecl(entry, ex, name)
-			exs = append(exs, fmt.Sprintf("\t\t{Name: %q, Pos: %s, Run: %s},\n", ex.Name, g.pos(entry.Path, ex.Start), name))
+			exs = append(exs, fmt.Sprintf("\t\t{Name: %s, Pos: %s, Run: %s},\n", syntax.Quote(ex.Name), g.pos(entry.Path, ex.Start), name))
 		}
-		fmt.Fprintf(&main, "func main() {\n\trt.Init(positions, fns)\n\trt.RunExamples(%q, %d, []rt.Example{\n%s\t})\n}\n",
-			entry.Path, ExampleMaxSteps, strings.Join(exs, ""))
+		fmt.Fprintf(&main, "func main() {\n\trt.Init(positions, fns)\n\trt.RunExamples(%s, %d, []rt.Example{\n%s\t})\n}\n",
+			syntax.Quote(entry.Path), ExampleMaxSteps, strings.Join(exs, ""))
 	}
 	g.drain()
 

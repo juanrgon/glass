@@ -324,7 +324,7 @@ func (f *fnGen) contract(cond syntax.Expr, detail *string, msg, fname string) {
 	if detail != nil {
 		d = "append(" + *detail + ", " + exp + "...)"
 	}
-	f.emit("rt.Fail(%s, %s, %q, %q, %q)", f.pos(cond.At()), d, msg, fname, format.Expr(cond))
+	f.emit("rt.Fail(%s, %s, %s, %s, %s)", f.pos(cond.At()), d, syntax.Quote(msg), syntax.Quote(fname), syntax.Quote(format.Expr(cond)))
 	f.ind--
 	f.emit("}")
 }
@@ -415,7 +415,7 @@ func (f *fnGen) show(x syntax.Expr, want check.Type) {
 		}
 		return g.g.reprFn(t) + "(" + v + ")"
 	})
-	f.emit("rt.Show(&_o, %q, %s)", format.Expr(x), fn)
+	f.emit("rt.Show(&_o, %s, %s)", syntax.Quote(format.Expr(x)), fn)
 }
 
 // closure builds a Go func literal returning the value body computes.
@@ -500,7 +500,7 @@ func (f *fnGen) stmt(s syntax.Stmt) {
 		}
 		f.emit("if !(%s) {", c)
 		f.ind++
-		f.emit("rt.ExpectFailed(%s, %q, %s)", f.pos(s.Start), s.Src, f.explain(s.Cond))
+		f.emit("rt.ExpectFailed(%s, %s, %s)", f.pos(s.Start), syntax.Quote(s.Src), f.explain(s.Cond))
 		f.ind--
 		f.emit("}")
 	case *syntax.ExprStmt:
@@ -959,7 +959,7 @@ func (f *fnGen) strLit(e *syntax.StrLit) string {
 			parts = append(parts, vals[k])
 			k++
 		} else if p.Text != "" {
-			parts = append(parts, strconv.Quote(p.Text))
+			parts = append(parts, syntax.Quote(p.Text))
 		}
 	}
 	if len(parts) == 0 {

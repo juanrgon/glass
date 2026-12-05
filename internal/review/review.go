@@ -900,7 +900,7 @@ func constReaders(v *version, file, name string) []string {
 				}
 				exprs = append(exprs, d.Body)
 			case *syntax.ExampleDecl:
-				label = fmt.Sprintf("example %q", d.Name)
+				label = "example " + syntax.Quote(d.Name)
 				exprs = append(exprs, d.Body)
 			case *syntax.ConstDecl:
 				label = "const " + d.Name
@@ -970,7 +970,7 @@ func compareExamples(rep *Report, old, cur *version, renames map[string]string) 
 		n := cur.examples[k]
 		o, existed := old.examples[k]
 		w := where(n.path, n.decl)
-		name := fmt.Sprintf("%q", n.decl.Name)
+		name := syntax.Quote(n.decl.Name)
 		if !existed {
 			rep.Examples = append(rep.Examples, Item{Where: w, Text: "+ " + name + " " + status(n.result)})
 			continue
@@ -1002,7 +1002,7 @@ func compareExamples(rep *Report, old, cur *version, renames map[string]string) 
 	for _, k := range sortedKeys(old.examples) {
 		if _, ok := cur.examples[k]; !ok {
 			o := old.examples[k]
-			rep.Examples = append(rep.Examples, Item{Where: o.path, Text: fmt.Sprintf("- %q removed", o.decl.Name)})
+			rep.Examples = append(rep.Examples, Item{Where: o.path, Text: "- " + syntax.Quote(o.decl.Name) + " removed"})
 		}
 	}
 }
