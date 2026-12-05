@@ -621,6 +621,18 @@ func (p *printer) expr(e syntax.Expr, min int) {
 		p.seq("[", "]", e.P.Line, len(e.Elems),
 			func(i int) int { return e.Elems[i].At().Line },
 			func(q *printer, i int) { q.expr(e.Elems[i], 0) })
+	case *syntax.MapLit:
+		if len(e.Keys) == 0 {
+			p.w("[:]")
+			break
+		}
+		p.seq("[", "]", e.P.Line, len(e.Keys),
+			func(i int) int { return e.Keys[i].At().Line },
+			func(q *printer, i int) {
+				q.expr(e.Keys[i], 0)
+				q.w(": ")
+				q.expr(e.Vals[i], 0)
+			})
 	case *syntax.OkExpr:
 		p.w("ok(")
 		if _, isUnit := e.X.(*syntax.UnitLit); !isUnit {

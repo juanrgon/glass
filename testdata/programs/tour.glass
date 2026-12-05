@@ -100,6 +100,18 @@ fn price_of(books: List[Book], title: Str) -> Str {
     }
 }
 
+fn count_titles(books: List[Book]) -> Map[Str, Int] {
+    var counts: Map[Str, Int] = [:]
+    for b in books {
+        if contains(counts, b.title) {
+            counts[b.title] = counts[b.title] + 1
+        } else {
+            counts[b.title] = 1
+        }
+    }
+    counts
+}
+
 fn main()
     uses console
 {
@@ -170,6 +182,15 @@ example "options" {
     expect price_of(books, "Emma") == "not in stock"
     let nothing: Option[Int] = Option.None
     expect nothing != Option.Some(0)
+}
+
+example "maps" {
+    let ages = ["Ada": 36, "Alan": 41]
+    expect ages["Ada"] == 36
+    expect keys(ages) == ["Ada", "Alan"]
+    expect get(ages, "Grace") == Option.None
+    let dune = Book(title: "Dune", pages: 412, price: 9.99usd)
+    expect count_titles([dune, dune]) == ["Dune": 2]
 }
 
 example "files are not available in examples" {

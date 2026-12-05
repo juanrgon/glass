@@ -1,0 +1,36 @@
+type Bag {
+    items: List[Int]
+}
+
+fn keyed(m: Map[Fn(Int) -> Int, Int]) -> Int { // ERROR "a map key cannot be a function type"
+    0
+}
+
+fn one(m: Map[Str]) -> Int { // ERROR "Map takes two types"
+    0
+}
+
+fn uses_maps() -> Int {
+    let mixed = ["a": 1, "b": "two"] // ERROR "map values must all have the same type: Int and Str"
+    let keys_mixed = ["a": 1, 2: 2] // ERROR "map keys must all have the same type: Str and Int"
+    let twice = ["a": 1, "a": 2] // ERROR "this key is listed twice in the map"
+    let empty = [:] // ERROR "cannot tell the full type of empty"
+    var m = ["a": 1]
+    let n = m[0] // ERROR "a key of this map needs Str, not Int"
+    for k in m { // ERROR "for cannot loop over a map directly"
+        m["b"] = 2
+    }
+    var bags = ["a": Bag(items: [1])]
+    bags["a"].items = [2] // ERROR "cannot change a value inside a map in place"
+    var lists = ["a": [1]]
+    lists["a"][0] = 2 // ERROR "cannot change a value inside a map in place"
+    let s: Str = m["a"] // ERROR "s is declared as Str but the value is Int"
+    remove(m, "a") // ERROR "remove can change its argument m, so the call must say mut"
+    let fns = ["inc": fn(x: Int) -> Int { x + 1 }]
+    let same = fns == fns // ERROR "functions cannot be compared"
+    if m { // ERROR "if needs Bool, not Map[Str, Int]"
+        m["c"] = 3
+    }
+    keys([1, 2]) // ERROR "keys needs a Map, not List[Int]"
+    0
+}

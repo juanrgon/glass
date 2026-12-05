@@ -174,6 +174,10 @@ func toInt(d Dec, floor bool, name, unit string, pos int32) int64 {
 // ReprDec prints a Dec with its unit.
 func ReprDec(d Dec, unit string) string { return DecString(d.rat()) + unit }
 
+// DecKey gives an exact string for a Dec, for use as a map key. Unlike
+// DecString it never cuts digits, so 1/3 and 0.33333333333333333333 differ.
+func DecKey(d Dec) string { return d.rat().RatString() }
+
 // DecString prints an exact decimal. Values like 1/3 that never end are
 // cut after 20 digits and marked with "...".
 func DecString(r *big.Rat) string {

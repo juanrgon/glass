@@ -67,10 +67,13 @@ func (f *fnGen) builtin(name string, e *syntax.Call, want check.Type) string {
 			}
 			return f.expr(e.Args[i].Value, w)
 		})
-	case "contains":
-		if l, ok := argT(0).(*check.List); ok {
-			a, nv = args(nil, l.Elem)
-		} else {
+	case "contains", "get", "remove":
+		switch t := argT(0).(type) {
+		case *check.List:
+			a, nv = args(nil, t.Elem)
+		case *check.Map:
+			a, nv = args(nil, t.Key)
+		default:
 			a, nv = args()
 		}
 	default:
@@ -116,7 +119,22 @@ func (f *fnGen) builtin(name string, e *syntax.Call, want check.Type) string {
 		if isBasicName(argT(0), "Str") {
 			return fmt.Sprintf("rt.ContainsStr(%s, %s)", a[0], a[1])
 		}
+		if m, ok := argT(0).(*check.Map); ok {
+			return fmt.Sprintf("rt.MapHas(%s, %s, %s)", a[0], a[1], g.mapOps(m))
+		}
 		return fmt.Sprintf("rt.Contains(%s, %s, %s)", a[0], a[1], g.eqFn(elemOf(0)))
+	case "keys":
+		m := argT(0).(*check.Map)
+		return fmt.Sprintf("rt.MapKeys(%s, %s)", a[0], g.shFn(m.Key))
+	case "values":
+		m := argT(0).(*check.Map)
+		return fmt.Sprintf("rt.MapValues(%s, %s)", a[0], g.shFn(m.Val))
+	case "remove":
+		m := f.typeOf(e.Args[0].Value, nil).(*check.Map)
+		return fmt.Sprintf("rt.MapRemove(%s, %s, %s)", a[0], a[1], g.mapOps(m))
+	case "get":
+		m := argT(0).(*check.Map)
+		return f.mapGet(m, rt.(*check.Enum), a[0], a[1])
 	case "split":
 		return fmt.Sprintf("rt.Split(%s, %s, %s)", a[0], a[1], p)
 	case "join":
@@ -189,6 +207,17 @@ func (f *fnGen) minMax(name string, t check.Type, a []string) string {
 		fmt.Fprintf(sb, "func %s(a, b %s) %s {\n\tif %s {\n\t\treturn b\n\t}\n\treturn a\n}\n\n", fn, gt, gt, test)
 	})
 	return fn + "(" + a[0] + ", " + a[1] + ")"
+}
+
+// mapGet looks up a key and wraps the answer in an Option.
+func (f *fnGen) mapGet(m *check.Map, opt *check.Enum, mp, k string) string {
+	g := f.g
+	fn := fmt.Sprintf("get%d", g.id(m))
+	g.helper(fn, func(sb *strings.Builder) {
+		fmt.Fprintf(sb, "func %s(m %s, k %s) %s {\n\tif v, ok := rt.MapGet(m, k, %s); ok {\n\t\treturn %s{F0: v}\n\t}\n\treturn %s{}\n}\n\n",
+			fn, g.gotype(m), g.gotype(m.Key), g.gotype(opt), g.mapOps(m), g.variant(opt, "Some"), g.variant(opt, "None"))
+	})
+	return fn + "(" + mp + ", " + k + ")"
 }
 
 // preludeCall calls a generated wrapper for a built-in that returns one of

@@ -526,6 +526,24 @@ func (f *fnGen) assign(s *syntax.AssignStmt) {
 		return
 	}
 	v = f.spill(v)
+	if ix, ok := s.Target.(*syntax.Index); ok {
+		if mt, ok := f.typeOf(ix.X, nil).(*check.Map); ok {
+			// m[k] = v adds or replaces an entry. The checker allows a map
+			// only as the last step of a target, so nothing inside it
+			// changes in place.
+			p := f.lvalue(ix.X)
+			if p == never {
+				return
+			}
+			p = f.spill(p)
+			k := f.val(ix.Index, mt.Key)
+			if k == never {
+				return
+			}
+			f.emit("rt.MapPut(%s, %s, %s, %s)", p, k, v, f.g.mapOps(mt))
+			return
+		}
+	}
 	p := f.lvalue(s.Target)
 	if p == never {
 		return
@@ -583,7 +601,7 @@ func (f *fnGen) val(e syntax.Expr, want check.Type) string {
 // holds yet.
 func fresh(e syntax.Expr) bool {
 	switch e := e.(type) {
-	case *syntax.ListLit, *syntax.Lambda, *syntax.OkExpr, *syntax.ErrExpr, *syntax.With,
+	case *syntax.ListLit, *syntax.MapLit, *syntax.Lambda, *syntax.OkExpr, *syntax.ErrExpr, *syntax.With,
 		*syntax.IntLit, *syntax.DecLit, *syntax.StrLit, *syntax.BoolLit, *syntax.UnitLit:
 		return true
 	case *syntax.Binary:
@@ -641,6 +659,30 @@ func (f *fnGen) expr(e syntax.Expr, want check.Type) string {
 			return never
 		}
 		return "rt.ListOf[" + et + "](" + strings.Join(parts, ", ") + ")"
+	case *syntax.MapLit:
+		mt, _ := f.typeOf(e, want).(*check.Map)
+		if mt == nil || !check.Complete(mt) {
+			f.g.fail("%s:%s: cannot tell the type of this map", f.mod.Path, e.P)
+		}
+		if len(e.Keys) == 0 {
+			return f.g.gotype(mt) + "{}"
+		}
+		parts, nv := f.seq(2*len(e.Keys), func(i int) string {
+			if i%2 == 0 {
+				return f.val(e.Keys[i/2], mt.Key)
+			}
+			return f.val(e.Vals[i/2], mt.Val)
+		})
+		if nv {
+			return never
+		}
+		var ks, vs []string
+		for i := 0; i < len(parts); i += 2 {
+			ks = append(ks, parts[i])
+			vs = append(vs, parts[i+1])
+		}
+		return fmt.Sprintf("rt.MapOf(%s, []%s{%s}, []%s{%s})", f.g.mapOps(mt),
+			f.g.gotype(mt.Key), strings.Join(ks, ", "), f.g.gotype(mt.Val), strings.Join(vs, ", "))
 	case *syntax.OkExpr, *syntax.ErrExpr:
 		rt, _ := f.typeOf(e, want).(*check.Result)
 		if rt == nil || !check.Complete(rt) {
@@ -680,14 +722,21 @@ func (f *fnGen) expr(e syntax.Expr, want check.Type) string {
 		}
 		return x + ".F_" + e.Name
 	case *syntax.Index:
+		mt, isMap := f.typeOf(e.X, nil).(*check.Map)
 		parts, nv := f.seq(2, func(i int) string {
 			if i == 0 {
 				return f.expr(e.X, nil)
+			}
+			if isMap {
+				return f.expr(e.Index, mt.Key)
 			}
 			return f.expr(e.Index, check.IntType)
 		})
 		if nv {
 			return never
+		}
+		if isMap {
+			return fmt.Sprintf("rt.MapAt(%s, %s, %s, %s, %s)", parts[0], parts[1], f.g.mapOps(mt), f.g.reprFn(mt.Key), f.pos(e.P))
 		}
 		return fmt.Sprintf("rt.Get(%s, %s, %s)", parts[0], parts[1], f.pos(e.P))
 	case *syntax.Unary:

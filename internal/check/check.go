@@ -243,7 +243,7 @@ func (c *checker) defineType(name string, t Type, pos syntax.Pos) {
 	c.mod.types[name] = t
 }
 
-var builtinTypes = map[string]bool{"Int": true, "Dec": true, "Str": true, "Bool": true, "List": true, "Fn": true, "Range": true}
+var builtinTypes = map[string]bool{"Int": true, "Dec": true, "Str": true, "Bool": true, "List": true, "Map": true, "Fn": true, "Range": true}
 
 // imports copies imported names into each module. Types and units are
 // imported first, functions second, after their signatures are known.
@@ -329,6 +329,17 @@ func (c *checker) resolve(te *syntax.TypeExpr) Type {
 			return tInvalid
 		}
 		return &List{Elem: c.resolve(te.Args[0])}
+	case "Map":
+		if len(te.Args) != 2 {
+			c.errorf(te.Pos, "", "Map takes two types, like Map[Str, Int]")
+			return tInvalid
+		}
+		k := c.resolve(te.Args[0])
+		if hasFn(k) {
+			c.errorf(te.Args[0].Pos, "", "a map key cannot be a function type, but this is %s", typeStr(k))
+			k = tInvalid
+		}
+		return &Map{Key: k, Val: c.resolve(te.Args[1])}
 	case "Fn":
 		f := &Fn{Ret: c.resolve(te.Ret)}
 		for _, a := range te.Args {
@@ -731,6 +742,9 @@ func (c *checker) stmt(s syntax.Stmt) bool {
 		default:
 			if isBasic(it, "Range") {
 				elem = tInt
+			} else if _, ok := it.(*Map); ok {
+				c.errorf(s.Iter.At(), "loop over keys(m) or values(m), which keep the order the keys were added",
+					"for cannot loop over a map directly")
 			} else if !isInvalid(it) {
 				c.errorf(s.Iter.At(), "", "for needs a List or a range like 0..n, not %s", typeStr(it))
 			}
@@ -797,10 +811,53 @@ func (c *checker) assign(s *syntax.AssignStmt) {
 			"%s cannot be changed because it was declared with let", root.Name)
 	}
 	t := c.expr(s.Target, nil)
+	c.mapInTarget(s.Target, true)
 	vt := c.expr(s.Value, t)
 	if !assignable(vt, t) {
 		c.errorf(s.Value.At(), "", "cannot assign %s to something of type %s", typeStr(vt), typeStr(t))
 	}
+}
+
+// mapInTarget reports a map lookup inside an assignment target, like
+// m[k].x = 1 or m[k][0] = 1. Only the outermost step may be a map key:
+// m[k] = v. Changing a value inside a map in place would hide whether the
+// key was there.
+func (c *checker) mapInTarget(e syntax.Expr, outer bool) {
+	switch e := e.(type) {
+	case *syntax.FieldExpr:
+		c.mapInTarget(e.X, false)
+	case *syntax.Index:
+		if _, ok := c.prog.types[e.X].(*Map); ok && !outer {
+			c.errorf(e.P, "copy the value out with let, change it, then put it back with m[k] = v",
+				"cannot change a value inside a map in place")
+			return
+		}
+		c.mapInTarget(e.X, false)
+	}
+}
+
+// sameLiteral reports whether two map keys are the same plain literal.
+func sameLiteral(a, b syntax.Expr) bool {
+	switch a := a.(type) {
+	case *syntax.IntLit:
+		b, ok := b.(*syntax.IntLit)
+		return ok && strings.ReplaceAll(a.Text, "_", "") == strings.ReplaceAll(b.Text, "_", "") && a.Unit == b.Unit
+	case *syntax.BoolLit:
+		b, ok := b.(*syntax.BoolLit)
+		return ok && a.Value == b.Value
+	case *syntax.StrLit:
+		b, ok := b.(*syntax.StrLit)
+		if !ok || len(a.Exprs) > 0 || len(b.Exprs) > 0 || len(a.Parts) != len(b.Parts) {
+			return false
+		}
+		for i := range a.Parts {
+			if a.Parts[i].Text != b.Parts[i].Text {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
 
 func rootName(e syntax.Expr) (*syntax.Name, bool) {
@@ -837,7 +894,7 @@ func truthHint(t Type) string {
 		return "Glass has no truthiness; compare explicitly, like s != \"\""
 	}
 	switch t.(type) {
-	case *List:
+	case *List, *Map:
 		return "Glass has no truthiness; compare explicitly, like len(xs) > 0"
 	case *Result:
 		return "Glass has no truthiness; use match to look at ok(...) and err(...)"
@@ -915,6 +972,37 @@ func (c *checker) exprInner(e syntax.Expr, want Type) Type {
 			elem = m
 		}
 		return &List{Elem: elem}
+	case *syntax.MapLit:
+		var kt, vt Type
+		if m, ok := want.(*Map); ok {
+			kt, vt = m.Key, m.Val
+		}
+		for i := range e.Keys {
+			t := c.expr(e.Keys[i], kt)
+			if m, ok := merge(kt, t); ok {
+				kt = m
+			} else {
+				c.errorf(e.Keys[i].At(), "", "map keys must all have the same type: %s and %s", typeStr(kt), typeStr(t))
+			}
+			t = c.expr(e.Vals[i], vt)
+			if m, ok := merge(vt, t); ok {
+				vt = m
+			} else {
+				c.errorf(e.Vals[i].At(), "", "map values must all have the same type: %s and %s", typeStr(vt), typeStr(t))
+			}
+		}
+		if kt != nil && hasFn(kt) {
+			c.errorf(e.P, "", "a map key cannot be a function")
+			kt = tInvalid
+		}
+		for i, k := range e.Keys {
+			for _, j := range e.Keys[:i] {
+				if sameLiteral(k, j) {
+					c.errorf(k.At(), "", "this key is listed twice in the map")
+				}
+			}
+		}
+		return &Map{Key: kt, Val: vt}
 	case *syntax.OkExpr:
 		var okWant, errT Type
 		if r, ok := want.(*Result); ok {
@@ -943,14 +1031,19 @@ func (c *checker) exprInner(e syntax.Expr, want Type) Type {
 		return c.field(e, want)
 	case *syntax.Index:
 		xt := c.expr(e.X, nil)
-		c.expectType(e.Index, tInt, "a list index")
 		switch t := xt.(type) {
 		case *List:
+			c.expectType(e.Index, tInt, "a list index")
 			return t.Elem
+		case *Map:
+			c.expectType(e.Index, t.Key, "a key of this map")
+			return t.Val
 		case invalid:
+			c.expr(e.Index, nil)
 			return tInvalid
 		}
-		c.errorf(e.P, "", "only lists can be indexed, not %s", typeStr(xt))
+		c.expr(e.Index, nil)
+		c.errorf(e.P, "", "only lists and maps can be indexed, not %s", typeStr(xt))
 		return tInvalid
 	case *syntax.Unary:
 		t := c.expr(e.X, nil)
@@ -1200,7 +1293,7 @@ func (c *checker) binary(e *syntax.Binary) Type {
 	yb, yok := yt.(*Basic)
 	switch e.Op {
 	case "==", "!=":
-		if _, ok := xt.(*Fn); ok {
+		if hasFn(xt) || hasFn(yt) {
 			return bad("functions cannot be compared")
 		}
 		if !assignable(yt, xt) && !assignable(xt, yt) {

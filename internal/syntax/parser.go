@@ -800,15 +800,36 @@ func (p *parser) primary() Expr {
 		return x
 	case p.is("["):
 		p.next()
+		if p.accept(":") {
+			p.expect("]")
+			m := &MapLit{}
+			m.P = t.Pos
+			return m
+		}
 		l := &ListLit{}
 		l.P = t.Pos
+		var m *MapLit
 		for !p.is("]") {
-			l.Elems = append(l.Elems, p.expr())
+			x := p.expr()
+			if m == nil && len(l.Elems) == 0 && p.is(":") {
+				m = &MapLit{}
+				m.P = t.Pos
+			}
+			if m != nil {
+				p.expect(":")
+				m.Keys = append(m.Keys, x)
+				m.Vals = append(m.Vals, p.expr())
+			} else {
+				l.Elems = append(l.Elems, x)
+			}
 			if !p.accept(",") {
 				break
 			}
 		}
 		p.expect("]")
+		if m != nil {
+			return m
+		}
 		return l
 	case p.is("if"):
 		return p.ifExpr()
