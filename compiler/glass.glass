@@ -524,7 +524,7 @@ fn review_flags() -> List[Flag] {
 }
 
 fn review_cmd(args: List[Str]) -> Int
-    uses console
+    uses console, env, proc, fs.read, fs.write
 {
     let usage_text = join(review_usage_lines, "\n") + print_defaults(review_flags())
     let p = parse_flags(review_flags(), args)
