@@ -1,0 +1,30 @@
+fn pair() -> (Int, Str) {
+    (1, 2) // ERROR "pair should return (Int, Str) but its body gives (Int, Int)"
+}
+
+fn bools(p: (Bool, Bool)) -> Int {
+    match p { // ERROR "this match does not handle: (false, false)"
+        (true, _) => 1
+        (_, true) => 2
+    }
+}
+
+fn nested(p: (Option[Int], Bool)) -> Int {
+    match p { // ERROR "this match does not handle: (None, false)"
+        (Some(n), _) => n
+        (None, true) => 0
+    }
+}
+
+fn uses_tuples() -> Int {
+    let (a, b) = (1, 2, 3) // ERROR "this pattern takes apart a tuple of 2 items, but the value is (Int, Int, Int)"
+    let (c, d) = 5 // ERROR "this pattern takes apart a tuple of 2 items, but the value is Int"
+    let (Some(e), f) = (Option.Some(1), 2) // ERROR "let can only take apart tuples, not match other patterns"
+    let t = (1, "a")
+    let n: Int = t // ERROR "n is declared as Int but the value is (Int, Str)"
+    for (k, v) in [1, 2] { // ERROR "this pattern takes apart a tuple of 2 items, but the value is Int"
+        let x = 1
+    }
+    zip([1], 2) // ERROR "zip needs a List, not Int"
+    0
+}

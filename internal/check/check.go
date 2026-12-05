@@ -359,6 +359,12 @@ func (c *checker) resolve(te *syntax.TypeExpr) Type {
 			return tInvalid
 		}
 		return &List{Elem: c.resolve(te.Args[0])}
+	case "tuple":
+		tt := &Tuple{}
+		for _, a := range te.Args {
+			tt.Elems = append(tt.Elems, c.resolve(a))
+		}
+		return tt
 	case "Map":
 		if len(te.Args) != 2 {
 			c.errorf(te.Pos, "", "Map takes two types, like Map[Str, Int]")
@@ -512,6 +518,12 @@ func mentions(t Type, tv *TypeVar) bool {
 		return mentions(t.Elem, tv)
 	case *Map:
 		return mentions(t.Key, tv) || mentions(t.Val, tv)
+	case *Tuple:
+		for _, e := range t.Elems {
+			if mentions(e, tv) {
+				return true
+			}
+		}
 	case *Result:
 		return mentions(t.Ok, tv) || mentions(t.Err, tv)
 	case *Fn:
@@ -731,25 +743,33 @@ func (c *checker) stmt(s syntax.Stmt) bool {
 		if s.Type != nil {
 			want = c.resolve(s.Type)
 		}
+		name := s.Name
+		if s.Pat != nil {
+			name = patStr(s.Pat)
+		}
 		t := c.expr(s.Value, want)
 		if want != nil {
 			if !assignable(t, want) {
-				c.errorf(s.Value.At(), "", "%s is declared as %s but the value is %s", s.Name, typeStr(want), typeStr(t))
+				c.errorf(s.Value.At(), "", "%s is declared as %s but the value is %s", name, typeStr(want), typeStr(t))
 			}
 			t = want
 		} else if !complete(t) {
-			c.errorf(s.Start, fmt.Sprintf("add a type: let %s: %s = ...", s.Name, exampleType(t)),
-				"cannot tell the full type of %s from %s", s.Name, typeStr(t))
+			c.errorf(s.Start, fmt.Sprintf("add a type: let %s: %s = ...", name, exampleType(t)),
+				"cannot tell the full type of %s from %s", name, typeStr(t))
 			t = tInvalid
 		}
 		if isNever(t) || isBasic(t, "()") {
-			c.errorf(s.Start, "", "%s would have no value", s.Name)
+			c.errorf(s.Start, "", "%s would have no value", name)
 		}
 		if c.prog.lets == nil {
 			c.prog.lets = map[*syntax.LetStmt]Type{}
 		}
 		c.prog.lets[s] = t
-		c.define(s.Name, t, s.Var, s.Start)
+		if s.Pat != nil {
+			c.bindPattern(s.Pat, t, s.Var, "let")
+		} else {
+			c.define(s.Name, t, s.Var, s.Start)
+		}
 	case *syntax.AssignStmt:
 		c.assign(s)
 	case *syntax.ReturnStmt:
@@ -785,14 +805,18 @@ func (c *checker) stmt(s syntax.Stmt) bool {
 			if isBasic(it, "Range") {
 				elem = tInt
 			} else if _, ok := it.(*Map); ok {
-				c.errorf(s.Iter.At(), "loop over keys(m) or values(m), which keep the order the keys were added",
+				c.errorf(s.Iter.At(), "loop over keys(m), values(m) or entries(m), which keep the order the keys were added",
 					"for cannot loop over a map directly")
 			} else if !isInvalid(it) {
 				c.errorf(s.Iter.At(), "", "for needs a List or a range like 0..n, not %s", typeStr(it))
 			}
 		}
 		c.push()
-		c.define(s.Name, elem, false, s.Start)
+		if s.Pat != nil {
+			c.bindPattern(s.Pat, elem, false, "for")
+		} else {
+			c.define(s.Name, elem, false, s.Start)
+		}
 		c.fn.loops++
 		c.block(s.Body, nil)
 		c.fn.loops--
@@ -1037,6 +1061,24 @@ func (c *checker) exprInner(e syntax.Expr, want Type) Type {
 			elem = m
 		}
 		return &List{Elem: elem}
+	case *syntax.TupleLit:
+		var wants []Type
+		if w, ok := want.(*Tuple); ok && len(w.Elems) == len(e.Elems) {
+			wants = w.Elems
+		}
+		tt := &Tuple{}
+		for i, x := range e.Elems {
+			var w Type
+			if wants != nil {
+				w = wants[i]
+			}
+			t := c.expr(x, w)
+			if isNever(t) || isBasic(t, "()") {
+				c.errorf(x.At(), "", "a tuple item must have a value")
+			}
+			tt.Elems = append(tt.Elems, t)
+		}
+		return tt
 	case *syntax.MapLit:
 		var kt, vt Type
 		if m, ok := want.(*Map); ok {
@@ -1965,11 +2007,59 @@ func (c *checker) match(e *syntax.Match, want Type) Type {
 }
 
 func irrefutable(p syntax.Pattern) bool {
-	switch p.(type) {
+	switch p := p.(type) {
 	case *syntax.WildPat, *syntax.BindPat:
+		return true
+	case *syntax.TuplePat:
+		for _, e := range p.Elems {
+			if !irrefutable(e) {
+				return false
+			}
+		}
 		return true
 	}
 	return false
+}
+
+// patStr writes a let or for pattern for messages, like (a, b).
+func patStr(p syntax.Pattern) string {
+	switch p := p.(type) {
+	case *syntax.BindPat:
+		return p.Name
+	case *syntax.TuplePat:
+		var parts []string
+		for _, e := range p.Elems {
+			parts = append(parts, patStr(e))
+		}
+		return "(" + strings.Join(parts, ", ") + ")"
+	}
+	return "_"
+}
+
+// bindPattern takes a value apart for let or for. Only names, _ and
+// tuples are allowed, since there is no other case to fall back to.
+func (c *checker) bindPattern(p syntax.Pattern, t Type, mutable bool, what string) {
+	switch p := p.(type) {
+	case *syntax.WildPat:
+	case *syntax.BindPat:
+		c.define(p.Name, t, mutable, p.P)
+	case *syntax.TuplePat:
+		tt, ok := t.(*Tuple)
+		if !ok || len(tt.Elems) != len(p.Elems) {
+			if !isInvalid(t) {
+				c.errorf(p.P, "", "this pattern takes apart a tuple of %d items, but the value is %s", len(p.Elems), typeStr(t))
+			}
+			for _, e := range p.Elems {
+				c.bindPattern(e, tInvalid, mutable, what)
+			}
+			return
+		}
+		for i, e := range p.Elems {
+			c.bindPattern(e, tt.Elems[i], mutable, what)
+		}
+	default:
+		c.errorf(p.At(), "use match to look at cases", "%s can only take apart tuples, not match other patterns", what)
+	}
 }
 
 // pattern checks p against type t and defines the names it binds.
@@ -1982,6 +2072,17 @@ func (c *checker) pattern(p syntax.Pattern, t Type) {
 		lt := c.expr(p.Lit, t)
 		if !assignable(lt, t) {
 			c.errorf(p.P, "", "this pattern is %s but the value is %s", typeStr(lt), typeStr(t))
+		}
+	case *syntax.TuplePat:
+		tt, ok := t.(*Tuple)
+		if !ok || len(tt.Elems) != len(p.Elems) {
+			if !isInvalid(t) {
+				c.errorf(p.P, "", "this pattern takes apart a tuple of %d items, but the value is %s", len(p.Elems), typeStr(t))
+			}
+			return
+		}
+		for i, e := range p.Elems {
+			c.pattern(e, tt.Elems[i])
 		}
 	case *syntax.VariantPat:
 		var payload []Type
@@ -2030,99 +2131,172 @@ func (c *checker) pattern(p syntax.Pattern, t Type) {
 	}
 }
 
-// missingCases lists cases of t that pats do not cover.
+// missingCases lists cases of t that pats do not cover, one per missing
+// top-level case, like Rect(_, _) or Some(false).
 func missingCases(pats []syntax.Pattern, t Type) []string {
-	for _, p := range pats {
-		if irrefutable(p) {
-			return nil
+	rows := make([][]syntax.Pattern, len(pats))
+	for i, p := range pats {
+		rows[i] = []syntax.Pattern{p}
+	}
+	ctors := constructors(t)
+	if ctors == nil {
+		if w := uncovered(rows, []Type{t}); w != nil {
+			if b, ok := t.(*Basic); ok {
+				return []string{"_ (other " + b.Name + " values)"}
+			}
+			return []string{"_"}
+		}
+		return nil
+	}
+	var missing []string
+	for _, k := range ctors {
+		if w := uncovered(specialize(rows, k), k.payload); w != nil {
+			missing = append(missing, k.show(w))
 		}
 	}
-	byName := func(name string) [][]syntax.Pattern {
-		var out [][]syntax.Pattern
-		for _, p := range pats {
-			if vp, ok := p.(*syntax.VariantPat); ok && vp.Name == name {
-				out = append(out, vp.Args)
-			}
-		}
-		return out
-	}
-	covered := func(name string, payload []Type) bool {
-		arms := byName(name)
-		if len(arms) == 0 {
-			return false
-		}
-		if len(payload) == 0 {
-			return true
-		}
-		if len(payload) == 1 {
-			var subs []syntax.Pattern
-			for _, a := range arms {
-				if len(a) == 1 {
-					subs = append(subs, a[0])
+	return missing
+}
+
+// ctor is one way to build a value: an enum variant, ok or err, true or
+// false, or the single shape of a tuple.
+type ctor struct {
+	name    string
+	payload []Type
+	matches func(p syntax.Pattern) ([]syntax.Pattern, bool)
+	show    func(args []string) string
+}
+
+// constructors lists the ctors of t, or nil when t has too many values to
+// list, like Int or Str.
+func constructors(t Type) []ctor {
+	variant := func(name string, payload []Type) ctor {
+		return ctor{name: name, payload: payload,
+			matches: func(p syntax.Pattern) ([]syntax.Pattern, bool) {
+				vp, ok := p.(*syntax.VariantPat)
+				if !ok || vp.Name != name || len(vp.Args) != len(payload) {
+					return nil, false
 				}
-			}
-			return len(missingCases(subs, payload[0])) == 0
-		}
-		for _, a := range arms {
-			all := true
-			for _, s := range a {
-				if !irrefutable(s) {
-					all = false
+				return vp.Args, true
+			},
+			show: func(args []string) string {
+				if len(args) == 0 {
+					return name
 				}
-			}
-			if all {
-				return true
-			}
-		}
-		return false
+				return name + "(" + strings.Join(args, ", ") + ")"
+			}}
 	}
 	switch tt := t.(type) {
 	case *Enum:
-		var missing []string
+		var out []ctor
 		for _, v := range tt.Variants() {
-			if !covered(v.Name, v.Payload) {
-				missing = append(missing, variantShape(v.Name, len(v.Payload)))
-			}
+			out = append(out, variant(v.Name, v.Payload))
 		}
-		return missing
+		return out
 	case *Result:
-		var missing []string
-		if !covered("ok", []Type{tt.Ok}) {
-			missing = append(missing, "ok(_)")
-		}
-		if !covered("err", []Type{tt.Err}) {
-			missing = append(missing, "err(_)")
-		}
-		return missing
-	case *Basic:
-		if tt.Name == "Bool" {
-			has := map[bool]bool{}
-			for _, p := range pats {
-				if lp, ok := p.(*syntax.LitPat); ok {
-					if b, ok := lp.Lit.(*syntax.BoolLit); ok {
-						has[b.Value] = true
-					}
+		return []ctor{variant("ok", []Type{tt.Ok}), variant("err", []Type{tt.Err})}
+	case *Tuple:
+		n := len(tt.Elems)
+		return []ctor{{name: "tuple", payload: tt.Elems,
+			matches: func(p syntax.Pattern) ([]syntax.Pattern, bool) {
+				tp, ok := p.(*syntax.TuplePat)
+				if !ok || len(tp.Elems) != n {
+					return nil, false
 				}
-			}
-			var missing []string
-			if !has[true] {
-				missing = append(missing, "true")
-			}
-			if !has[false] {
-				missing = append(missing, "false")
-			}
-			return missing
+				return tp.Elems, true
+			},
+			show: func(args []string) string { return "(" + strings.Join(args, ", ") + ")" }}}
+	case *Basic:
+		if tt.Name != "Bool" {
+			return nil
 		}
-		return []string{"_ (other " + tt.Name + " values)"}
+		boolean := func(v bool) ctor {
+			return ctor{name: fmt.Sprint(v),
+				matches: func(p syntax.Pattern) ([]syntax.Pattern, bool) {
+					lp, ok := p.(*syntax.LitPat)
+					if !ok {
+						return nil, false
+					}
+					b, ok := lp.Lit.(*syntax.BoolLit)
+					return nil, ok && b.Value == v
+				},
+				show: func([]string) string { return fmt.Sprint(v) }}
+		}
+		return []ctor{boolean(true), boolean(false)}
 	}
-	return []string{"_"}
+	return nil
 }
 
-func variantShape(name string, n int) string {
-	if n == 0 {
-		return name
+// specialize keeps the rows whose first pattern can match k, replacing
+// that pattern by the patterns for k's payload.
+func specialize(rows [][]syntax.Pattern, k ctor) [][]syntax.Pattern {
+	var out [][]syntax.Pattern
+	for _, r := range rows {
+		head, rest := r[0], r[1:]
+		var args []syntax.Pattern
+		if irrefutable(head) {
+			args = make([]syntax.Pattern, len(k.payload))
+			for i := range args {
+				args[i] = &syntax.WildPat{}
+			}
+		} else if a, ok := k.matches(head); ok {
+			args = a
+		} else {
+			continue
+		}
+		out = append(out, append(append([]syntax.Pattern{}, args...), rest...))
 	}
-	return name + "(" + strings.TrimSuffix(strings.Repeat("_, ", n), ", ") + ")"
+	return out
+}
+
+// uncovered returns one list of values, one per column of types, that no
+// row matches, written as patterns. It returns nil when the rows cover
+// every value.
+func uncovered(rows [][]syntax.Pattern, types []Type) []string {
+	if len(types) == 0 {
+		if len(rows) > 0 {
+			return nil
+		}
+		return []string{}
+	}
+	if len(rows) == 0 {
+		w := make([]string, len(types))
+		for i := range w {
+			w[i] = "_"
+		}
+		return w
+	}
+	// Split by case only when some row looks inside this column. This also
+	// stops the walk on recursive types like Tree[T].
+	split := false
+	for _, r := range rows {
+		if !irrefutable(r[0]) {
+			split = true
+		}
+	}
+	var ctors []ctor
+	if split {
+		ctors = constructors(types[0])
+	}
+	if ctors == nil {
+		var rest [][]syntax.Pattern
+		for _, r := range rows {
+			if irrefutable(r[0]) {
+				rest = append(rest, r[1:])
+			}
+		}
+		if w := uncovered(rest, types[1:]); w != nil {
+			return append([]string{"_"}, w...)
+		}
+		return nil
+	}
+	for _, k := range ctors {
+		ts := append(append([]Type{}, k.payload...), types[1:]...)
+		if w := uncovered(specialize(rows, k), ts); w != nil {
+			n := len(k.payload)
+			return append([]string{k.show(w[:n])}, w[n:]...)
+		}
+	}
+	return nil
 }
 
 // ---- built-in functions ----

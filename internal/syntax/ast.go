@@ -145,10 +145,12 @@ type Stmt interface {
 	Span() (Pos, Pos)
 }
 
-// LetStmt is let or var.
+// LetStmt is let or var. Pat is set instead of Name when the value is
+// taken apart, as in let (q, r) = pair.
 type LetStmt struct {
 	span
 	Name  string
+	Pat   *TuplePat
 	Var   bool
 	Type  *TypeExpr
 	Value Expr
@@ -173,10 +175,12 @@ type BreakStmt struct{ span }
 // ContinueStmt starts the next round of the innermost loop.
 type ContinueStmt struct{ span }
 
-// ForStmt loops over a list or range.
+// ForStmt loops over a list or range. Pat is set instead of Name when
+// each item is taken apart, as in for (k, v) in entries(m).
 type ForStmt struct {
 	span
 	Name string
+	Pat  *TuplePat
 	Iter Expr
 	Body *Block
 }
@@ -259,6 +263,12 @@ type Name struct {
 
 // ListLit is [a, b, c].
 type ListLit struct {
+	at
+	Elems []Expr
+}
+
+// TupleLit is (a, b), with at least two items.
+type TupleLit struct {
 	at
 	Elems []Expr
 }
@@ -387,6 +397,7 @@ func (*UnitLit) exprNode()   {}
 func (*Name) exprNode()      {}
 func (*ListLit) exprNode()   {}
 func (*MapLit) exprNode()    {}
+func (*TupleLit) exprNode()  {}
 func (*Call) exprNode()      {}
 func (*FieldExpr) exprNode() {}
 func (*Index) exprNode()     {}
@@ -430,6 +441,13 @@ type VariantPat struct {
 	Args []Pattern
 }
 
+// TuplePat takes a tuple apart: (a, _).
+type TuplePat struct {
+	at
+	Elems []Pattern
+}
+
+func (*TuplePat) patNode()   {}
 func (*WildPat) patNode()    {}
 func (*BindPat) patNode()    {}
 func (*LitPat) patNode()     {}

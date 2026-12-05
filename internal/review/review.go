@@ -376,6 +376,10 @@ func localDefs(params []syntax.Param, gives []syntax.Gives, body *syntax.Block) 
 			for _, a := range p.Args {
 				addPat(a)
 			}
+		case *syntax.TuplePat:
+			for _, a := range p.Elems {
+				addPat(a)
+			}
 		}
 	}
 	for _, g := range gives {
@@ -398,9 +402,17 @@ func localDefs(params []syntax.Param, gives []syntax.Gives, body *syntax.Block) 
 	}, func(s syntax.Stmt) {
 		switch s := s.(type) {
 		case *syntax.LetStmt:
-			defs = append(defs, def{s.Name, s.Start})
+			if s.Pat != nil {
+				addPat(s.Pat)
+			} else {
+				defs = append(defs, def{s.Name, s.Start})
+			}
 		case *syntax.ForStmt:
-			defs = append(defs, def{s.Name, s.Start})
+			if s.Pat != nil {
+				addPat(s.Pat)
+			} else {
+				defs = append(defs, def{s.Name, s.Start})
+			}
 		}
 	})
 	sort.SliceStable(defs, func(i, j int) bool {

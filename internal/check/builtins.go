@@ -64,6 +64,26 @@ func init() {
 			}
 			return tInvalid
 		}},
+		"entries": {params: []string{"m"}, doc: "the (key, value) pairs of a Map, in the order the keys were added", check: func(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {
+			if m := c.mapArg(a[0], "entries"); m != nil {
+				return &List{Elem: &Tuple{Elems: []Type{m.Key, m.Val}}}
+			}
+			return tInvalid
+		}},
+		"enumerate": {params: []string{"xs"}, doc: "the (index, item) pairs of a List, starting at 0", check: func(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {
+			if lt := c.listArg(a[0], "enumerate"); lt != nil {
+				return &List{Elem: &Tuple{Elems: []Type{tInt, lt.Elem}}}
+			}
+			return tInvalid
+		}},
+		"zip": {params: []string{"xs", "ys"}, doc: "pairs of items at the same place in two lists; the lists must be the same length", check: func(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {
+			xt := c.listArg(a[0], "zip")
+			yt := c.listArg(a[1], "zip")
+			if xt == nil || yt == nil {
+				return tInvalid
+			}
+			return &List{Elem: &Tuple{Elems: []Type{xt.Elem, yt.Elem}}}
+		}},
 		"get": {params: []string{"m", "key"}, doc: "Option.Some(value) for key, or Option.None if the Map does not have it", check: func(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {
 			m := c.mapArg(a[0], "get")
 			if m == nil {

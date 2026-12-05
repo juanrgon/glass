@@ -219,6 +219,8 @@ func Subst(t Type, m map[*TypeVar]Type) Type {
 		return &List{Elem: Subst(t.Elem, m)}
 	case *Map:
 		return &Map{Key: Subst(t.Key, m), Val: Subst(t.Val, m)}
+	case *Tuple:
+		return &Tuple{Elems: substAll(t.Elems, m)}
 	case *Result:
 		return &Result{Ok: Subst(t.Ok, m), Err: Subst(t.Err, m)}
 	case *Fn:
@@ -273,6 +275,10 @@ func unify(pat, actual Type, binds map[*TypeVar]Type) {
 			unify(p.Key, a.Key, binds)
 			unify(p.Val, a.Val, binds)
 		}
+	case *Tuple:
+		if a, ok := actual.(*Tuple); ok && len(a.Elems) == len(p.Elems) {
+			unifyArgs(p.Elems, a.Elems, binds)
+		}
 	case *Result:
 		if a, ok := actual.(*Result); ok {
 			unify(p.Ok, a.Ok, binds)
@@ -313,6 +319,8 @@ func hasFn(t Type) bool {
 		return hasFn(t.Elem)
 	case *Map:
 		return hasFn(t.Key) || hasFn(t.Val)
+	case *Tuple:
+		return anyFn(t.Elems)
 	case *Result:
 		return hasFn(t.Ok) || hasFn(t.Err)
 	case *Record:
@@ -336,6 +344,12 @@ func holdsFnSeen(t Type, seen map[string]bool) bool {
 		return holdsFnSeen(t.Elem, seen)
 	case *Map:
 		return holdsFnSeen(t.Key, seen) || holdsFnSeen(t.Val, seen)
+	case *Tuple:
+		for _, e := range t.Elems {
+			if holdsFnSeen(e, seen) {
+				return true
+			}
+		}
 	case *Result:
 		return holdsFnSeen(t.Ok, seen) || holdsFnSeen(t.Err, seen)
 	case *Record:
@@ -447,6 +461,8 @@ func complete(t Type) bool {
 		return complete(t.Elem)
 	case *Map:
 		return complete(t.Key) && complete(t.Val)
+	case *Tuple:
+		return allComplete(t.Elems)
 	case *Result:
 		return complete(t.Ok) && complete(t.Err)
 	case *Fn:
@@ -519,6 +535,9 @@ func same(a, b Type) bool {
 	case *Map:
 		b, ok := b.(*Map)
 		return ok && same(a.Key, b.Key) && same(a.Val, b.Val)
+	case *Tuple:
+		b, ok := b.(*Tuple)
+		return ok && allSame(a.Elems, b.Elems)
 	case *Result:
 		b, ok := b.(*Result)
 		return ok && same(a.Ok, b.Ok) && same(a.Err, b.Err)
@@ -550,6 +569,9 @@ func assignable(src, dst Type) bool {
 	case *Map:
 		d, ok := dst.(*Map)
 		return ok && assignable(s.Key, d.Key) && assignable(s.Val, d.Val)
+	case *Tuple:
+		d, ok := dst.(*Tuple)
+		return ok && allAssignable(s.Elems, d.Elems)
 	case *Result:
 		d, ok := dst.(*Result)
 		return ok && assignable(s.Ok, d.Ok) && assignable(s.Err, d.Err)
@@ -595,6 +617,16 @@ func merge(a, b Type) (Type, bool) {
 		k, ok1 := merge(at.Key, bt.Key)
 		v, ok2 := merge(at.Val, bt.Val)
 		return &Map{Key: k, Val: v}, ok1 && ok2
+	case *Tuple:
+		bt, ok := b.(*Tuple)
+		if !ok {
+			return nil, false
+		}
+		es, ok := mergeAll(at.Elems, bt.Elems)
+		if !ok {
+			return nil, false
+		}
+		return &Tuple{Elems: es}, true
 	case *Record:
 		bt, ok := b.(*Record)
 		if !ok || at.Base() != bt.Base() || at.Origin == nil {
@@ -617,6 +649,17 @@ func merge(a, b Type) (Type, bool) {
 		return instEnum(at.Origin, args), true
 	}
 	return a, same(a, b)
+}
+
+// Tuple is (A, B, ...), with at least two items.
+type Tuple struct{ Elems []Type }
+
+func (t *Tuple) String() string {
+	var parts []string
+	for _, e := range t.Elems {
+		parts = append(parts, typeStr(e))
+	}
+	return "(" + strings.Join(parts, ", ") + ")"
 }
 
 // Map is Map[K, V].

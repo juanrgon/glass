@@ -1,0 +1,78 @@
+fn div_mod(a: Int, b: Int) -> (Int, Int)
+    needs b > 0
+{
+    (div(a, b), a - div(a, b) * b)
+}
+
+fn swap[A, B](p: (A, B)) -> (B, A) {
+    let (a, b) = p
+    (b, a)
+}
+
+fn describe(p: (Bool, Bool)) -> Str {
+    match p {
+        (true, true) => "both"
+        (true, false) => "first"
+        (false, true) => "second"
+        (false, false) => "neither"
+    }
+}
+
+fn first_some(p: (Option[Int], Option[Int])) -> Int {
+    match p {
+        (Some(a), _) => a
+        (None, Some(b)) => b
+        (None, None) => 0
+    }
+}
+
+example "tuples hold a few values together" {
+    let (q, r) = div_mod(17, 5)
+    expect q == 3
+    expect r == 2
+    expect div_mod(9, 3) == (3, 0)
+    expect swap((1, "a")) == ("a", 1)
+    expect describe((false, true)) == "second"
+    expect first_some((Option.None, Option.Some(4))) == 4
+    expect str((1, "a", [true])) == "(1, \"a\", [true])"
+}
+
+example "taking apart in a for loop" {
+    let prices = ["pen": 2, "ink": 5]
+    var total = 0
+    var names: List[Str] = []
+    for (name, price) in entries(prices) {
+        total = total + price
+        push(mut names, name)
+    }
+    expect total == 7
+    expect names == ["pen", "ink"]
+    var line = ""
+    for (i, word) in enumerate(["a", "b"]) {
+        line = line + "{i}:{word} "
+    }
+    expect line == "0:a 1:b "
+    expect zip([1, 2], ["x", "y"]) == [(1, "x"), (2, "y")]
+}
+
+example "tuples are values" {
+    var p = ([1], 2)
+    let q = p
+    var (xs, n) = p
+    push(mut xs, 9)
+    n = n + 1
+    expect p == ([1], 2)
+    expect q == ([1], 2)
+    expect (xs, n) == ([1, 9], 3)
+    var pairs = entries(["k": [1]])
+    let (_, v) = pairs[0]
+    expect v == [1]
+    let by_pair = [(1, "a"): "x"]
+    expect by_pair[(1, "a")] == "x"
+}
+
+fn main()
+    uses console
+{
+    print(zip([1, 2, 3], [4, 5]))
+}

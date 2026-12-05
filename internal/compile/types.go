@@ -34,6 +34,8 @@ func (g *gen) key(t check.Type) string {
 		return "List[" + g.key(t.Elem) + "]"
 	case *check.Map:
 		return "Map[" + g.key(t.Key) + "," + g.key(t.Val) + "]"
+	case *check.Tuple:
+		return "Tup" + g.argKeys(t.Elems)
 	case *check.Result:
 		return "Res[" + g.key(t.Ok) + "," + g.key(t.Err) + "]"
 	case *check.Record:
@@ -110,6 +112,8 @@ func (g *gen) gotype(t check.Type) string {
 		return "rt.List[" + g.gotype(t.Elem) + "]"
 	case *check.Map:
 		return "rt.Map[" + g.gotype(t.Key) + ", " + g.gotype(t.Val) + "]"
+	case *check.Tuple:
+		return g.tupleType(t)
 	case *check.Result:
 		return "rt.Result[" + g.gotype(t.Ok) + ", " + g.gotype(t.Err) + "]"
 	case *check.Record:
@@ -143,6 +147,22 @@ func (g *gen) recordType(r *check.Record) string {
 	fmt.Fprintf(&sb, "// %s\ntype %s struct {\n", r, name)
 	for _, f := range r.Fields() {
 		fmt.Fprintf(&sb, "\tF_%s %s\n", f.Name, g.gotype(f.Type))
+	}
+	sb.WriteString("}\n\n")
+	g.types.WriteString(sb.String())
+	return name
+}
+
+func (g *gen) tupleType(t *check.Tuple) string {
+	name := fmt.Sprintf("T%d", g.id(t))
+	if g.declared[name] {
+		return name
+	}
+	g.declared[name] = true
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "// %s\ntype %s struct {\n", t, name)
+	for k, e := range t.Elems {
+		fmt.Fprintf(&sb, "\tF%d %s\n", k, g.gotype(e))
 	}
 	sb.WriteString("}\n\n")
 	g.types.WriteString(sb.String())
@@ -199,6 +219,12 @@ func (g *gen) containers(t check.Type, seen map[string]bool) bool {
 		return true
 	case *check.Result:
 		return g.containers(t.Ok, seen) || g.containers(t.Err, seen)
+	case *check.Tuple:
+		for _, e := range t.Elems {
+			if g.containers(e, seen) {
+				return true
+			}
+		}
 	case *check.Record:
 		k := g.key(t)
 		if seen[k] {
@@ -259,6 +285,12 @@ func (g *gen) eqFn(t check.Type) string {
 		case *check.Result:
 			fmt.Fprintf(sb, "\tif a.Ok != b.Ok {\n\t\treturn false\n\t}\n\tif a.Ok {\n\t\treturn %s\n\t}\n\treturn %s\n",
 				g.eqExpr(t.Ok, "a.V", "b.V"), g.eqExpr(t.Err, "a.E", "b.E"))
+		case *check.Tuple:
+			var parts []string
+			for k, e := range t.Elems {
+				parts = append(parts, g.eqExpr(e, fmt.Sprintf("a.F%d", k), fmt.Sprintf("b.F%d", k)))
+			}
+			fmt.Fprintf(sb, "\treturn %s\n", strings.Join(parts, " && "))
 		case *check.Record:
 			var parts []string
 			for _, f := range t.Fields() {
@@ -352,6 +384,16 @@ func (g *gen) reprOrKey(t check.Type, exact bool) string {
 				ok = "\"ok()\""
 			}
 			fmt.Fprintf(sb, "\tif v.Ok {\n\t\treturn %s\n\t}\n\treturn \"err(\" + %s(v.E) + \")\"\n", ok, sub(t.Err))
+		case *check.Tuple:
+			parts := []string{`"("`}
+			for k, e := range t.Elems {
+				if k > 0 {
+					parts = append(parts, `", "`)
+				}
+				parts = append(parts, fmt.Sprintf("%s(v.F%d)", sub(e), k))
+			}
+			parts = append(parts, `")"`)
+			fmt.Fprintf(sb, "\treturn %s\n", strings.Join(parts, " + "))
 		case *check.Record:
 			parts := []string{strconv.Quote(t.Name + "(")}
 			for i, f := range t.Fields() {
@@ -431,6 +473,12 @@ func (g *gen) shFn(t check.Type) string {
 				fmt.Fprintf(sb, "\t\t%s(v.E)\n", g.shFn(t.Err))
 			}
 			sb.WriteString("\t}\n")
+		case *check.Tuple:
+			for k, e := range t.Elems {
+				if g.hasContainers(e) {
+					fmt.Fprintf(sb, "\t%s(v.F%d)\n", g.shFn(e), k)
+				}
+			}
 		case *check.Record:
 			for _, f := range t.Fields() {
 				if g.hasContainers(f.Type) {

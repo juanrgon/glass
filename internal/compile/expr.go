@@ -419,6 +419,18 @@ func (f *fnGen) stmt(s syntax.Stmt) {
 		if v == never {
 			return
 		}
+		if s.Pat != nil {
+			tmp := f.tmp()
+			f.emit("%s := %s", tmp, v)
+			var conds []string
+			var binds []bind
+			f.pattern(s.Pat, tmp, t, &conds, &binds)
+			if len(binds) == 0 {
+				f.emit("_ = %s", tmp)
+			}
+			f.bindAll(binds)
+			return
+		}
 		if s.Name == "_" {
 			f.discard(v)
 			return
@@ -508,9 +520,17 @@ func (f *fnGen) forStmt(s *syntax.ForStmt) {
 		}
 		f.push()
 		f.loop(fmt.Sprintf("for _, _it := range (%s).Items() {", xs), func() {
-			l := f.define(s.Name, lst.Elem, false)
-			f.emit("%s := _it", l.goName)
-			f.emit("_ = %s", l.goName)
+			if s.Pat != nil {
+				var conds []string
+				var binds []bind
+				f.pattern(s.Pat, "_it", lst.Elem, &conds, &binds)
+				f.emit("_ = _it")
+				f.bindAll(binds)
+			} else {
+				l := f.define(s.Name, lst.Elem, false)
+				f.emit("%s := _it", l.goName)
+				f.emit("_ = %s", l.goName)
+			}
 			f.emit("rt.Step(%s)", f.pos(s.Start))
 			f.blockStmts(s.Body)
 		})
@@ -637,7 +657,7 @@ func (f *fnGen) val(e syntax.Expr, want check.Type) string {
 // holds yet.
 func fresh(e syntax.Expr) bool {
 	switch e := e.(type) {
-	case *syntax.ListLit, *syntax.MapLit, *syntax.Lambda, *syntax.OkExpr, *syntax.ErrExpr, *syntax.With,
+	case *syntax.ListLit, *syntax.MapLit, *syntax.TupleLit, *syntax.Lambda, *syntax.OkExpr, *syntax.ErrExpr, *syntax.With,
 		*syntax.IntLit, *syntax.DecLit, *syntax.StrLit, *syntax.BoolLit, *syntax.UnitLit:
 		return true
 	case *syntax.Binary:
@@ -695,6 +715,20 @@ func (f *fnGen) expr(e syntax.Expr, want check.Type) string {
 			return never
 		}
 		return "rt.ListOf[" + et + "](" + strings.Join(parts, ", ") + ")"
+	case *syntax.TupleLit:
+		tt, _ := f.typeOf(e, want).(*check.Tuple)
+		if tt == nil || !check.Complete(tt) {
+			f.g.fail("%s:%s: cannot tell the type of this tuple", f.mod.Path, e.P)
+		}
+		parts, nv := f.seq(len(e.Elems), func(i int) string { return f.val(e.Elems[i], tt.Elems[i]) })
+		if nv {
+			return never
+		}
+		var fs []string
+		for k, p := range parts {
+			fs = append(fs, fmt.Sprintf("F%d: %s", k, p))
+		}
+		return f.g.gotype(tt) + "{" + strings.Join(fs, ", ") + "}"
 	case *syntax.MapLit:
 		mt, _ := f.typeOf(e, want).(*check.Map)
 		if mt == nil || !check.Complete(mt) {
@@ -1106,6 +1140,11 @@ func (f *fnGen) pattern(p syntax.Pattern, x string, t check.Type, conds *[]strin
 	case *syntax.LitPat:
 		lit := f.expr(p.Lit, t)
 		*conds = append(*conds, f.g.eqExpr(t, x, lit))
+	case *syntax.TuplePat:
+		tt := t.(*check.Tuple)
+		for k, e := range p.Elems {
+			f.pattern(e, fmt.Sprintf("%s.F%d", x, k), tt.Elems[k], conds, binds)
+		}
 	case *syntax.VariantPat:
 		switch tt := t.(type) {
 		case *check.Result:

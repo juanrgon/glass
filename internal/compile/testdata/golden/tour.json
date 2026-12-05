@@ -45,6 +45,10 @@
       "pass": true
     },
     {
+      "name": "tuples",
+      "pass": true
+    },
+    {
       "name": "files are not available in examples",
       "pass": true
     }
