@@ -243,6 +243,26 @@ echo "the cat and the hat" | glass run examples/wordcount.glass
 - [examples](examples) has complete programs.
 - [testdata/errors](testdata/errors) shows every rule with the error it
   gives.
+- [compiler](compiler) is the Glass compiler. It is written in Glass.
+
+## Working on the compiler
+
+The compiler in [compiler](compiler) is a Glass program, and
+`compiler/glass.glass` is its entry file. [cmd/glass/main.go](cmd/glass/main.go)
+is the same compiler compiled to Go. It is committed so that `go install`
+works without Glass, and you should not edit it by hand.
+
+After changing `compiler/*.glass` or the Go runtime in
+[internal/compile/rt](internal/compile/rt), regenerate the Go files and
+run the tests:
+
+```bash
+scripts/seed.sh
+go test ./...
+```
+
+`scripts/seed.sh` builds the compiler with itself until the Go it writes
+stops changing. CI checks that the committed files match.
 
 ## Status
 
@@ -252,7 +272,8 @@ changes. Things that do not exist yet:
 - Modules outside the entry file's folder, and packages.
 - A real database. `db_get` and `db_put` keep data in memory while the
   program runs.
-- A compiler of its own. Glass needs Go installed to build programs.
+- Native code generation. Glass compiles to Go, so it needs Go installed
+  to build programs.
 - Editor support and syntax highlighting.
 - Proof of contracts. `needs` and `gives` are checked at runtime, not
   proven ahead of time.
