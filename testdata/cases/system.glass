@@ -1,0 +1,83 @@
+fn version() -> Str or ProcError
+    uses proc(go)
+{
+    let out = try exec("go", ["version"], ["GOFLAGS": ""])
+    ok(out.stdout)
+}
+
+fn folder() -> List[Str] or IoError
+    uses fs.read(data/), fs.write(data/)
+{
+    try make_dir("data/new")
+    list_dir("data/new")
+}
+
+fn shout(s: Str)
+    uses console
+{
+    eprint(upper(s))
+}
+
+fn code_of(c: Str) -> Int {
+    char_code(c)
+}
+
+example "programs cannot run in examples" {
+    expect version() == err(ProcError.Denied("programs cannot be run here"))
+    expect exec_live("ls", []) == err(ProcError.Denied("programs cannot be run here"))
+}
+
+example "folders are not available in examples" {
+    expect folder() == err(IoError.Denied("files are not available here"))
+    expect not is_dir(".")
+    expect make_temp_dir(".") == err(IoError.Denied("files are not available here"))
+    expect remove_path("x") == err(IoError.Denied("files are not available here"))
+    expect rename_path("a", "b") == err(IoError.Denied("files are not available here"))
+    expect copy_file("a", "b") == err(IoError.Denied("files are not available here"))
+}
+
+example "eprint writes to the captured output" {
+    shout("careful")
+}
+
+example "characters and their numbers" {
+    expect char_code("A") == 65
+    expect char_code("é") == 233
+    expect from_char_code(10) == "\n"
+    expect from_char_code(code_of("z")) == "z"
+    expect is_letter("é")
+    expect not is_letter("1")
+    expect is_digit("7")
+    expect is_upper("Q")
+    expect not is_upper("q")
+}
+
+example "a hash is 64 hex digits" {
+    expect sha256("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    expect len(sha256("glass")) == 64
+}
+
+example "char_code needs one character" {
+    expect char_code("ab") == 0
+}
+
+example "from_char_code needs a real character" {
+    expect from_char_code(-1) == ""
+}
+
+fn main() {
+}
+
+fn each(names: List[Str], show: Fn(Str) -> () uses console, proc(go), times: Int)
+    uses console, proc(go)
+{
+    for name in names {
+        for _ in 0..times {
+            show(name)
+        }
+    }
+}
+
+example "a function type can list proc after another effect" {
+    each(["a"], fn(s: Str) -> () uses console { eprint(s) }, 2)
+}

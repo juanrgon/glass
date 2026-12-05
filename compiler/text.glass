@@ -1,0 +1,93 @@
+// Helpers for text that Go code and error messages need.
+
+const hex_chars = "0123456789abcdef"
+
+// hex writes n in lower case hex, padded with zeros to width digits.
+fn hex(n: Int, width: Int) -> Str {
+    let digits = chars(hex_chars)
+    var out: List[Str] = []
+    var rest = n
+    while rest > 0 {
+        push(mut out, digits[rest % 16])
+        rest = div(rest, 16)
+    }
+    while len(out) < width {
+        push(mut out, "0")
+    }
+    join(reverse(out), "")
+}
+
+// printable says whether Go prints a character as itself inside a
+// quoted string, like strconv.IsPrint for the characters Glass code uses.
+fn printable(code: Int) -> Bool {
+    if code < 32 or code == 127 {
+        return false
+    }
+    if code >= 128 and code < 160 {
+        return false
+    }
+    if code == 173 or code == 8232 or code == 8233 or code == 65_279 {
+        return false
+    }
+    if code >= 55_296 and code <= 57_343 {
+        return false
+    }
+    code < 65_529 or code > 65_531
+}
+
+// escape_char writes one character the way strconv.Quote does, with
+// quote as the quote mark being escaped.
+fn escape_char(c: Str, quote: Str) -> Str {
+    if c == quote or c == "\\" {
+        return "\\{c}"
+    }
+    let code = char_code(c)
+    if printable(code) {
+        return c
+    }
+    if code == 7 {
+        return "\\a"
+    }
+    if code == 8 {
+        return "\\b"
+    }
+    if code == 12 {
+        return "\\f"
+    }
+    if code == 10 {
+        return "\\n"
+    }
+    if code == 13 {
+        return "\\r"
+    }
+    if code == 9 {
+        return "\\t"
+    }
+    if code == 11 {
+        return "\\v"
+    }
+    if code < 128 {
+        return "\\x{hex(code, 2)}"
+    }
+    if code < 65_536 {
+        return "\\u{hex(code, 4)}"
+    }
+    "\\U{hex(code, 8)}"
+}
+
+// go_quote writes s as a Go string literal, like strconv.Quote.
+fn go_quote(s: Str) -> Str {
+    var out = ["\""]
+    for c in chars(s) {
+        push(mut out, escape_char(c, "\""))
+    }
+    push(mut out, "\"")
+    join(out, "")
+}
+
+// quote_rune writes one character as a Go rune literal, like %q does for
+// a rune.
+fn quote_rune(c: Str) -> Str {
+    let q = "'"
+    "'{escape_char(c, q)}'"
+}

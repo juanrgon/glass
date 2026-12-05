@@ -1,0 +1,565 @@
+// The syntax tree of a Glass file.
+//
+// Every expression and every let statement has an id that is unique in
+// the whole program, so later stages can keep facts about a node in a map
+// from its id.
+
+type Pos {
+    line: Int
+    col: Int
+}
+
+// SynError is an error found while reading or checking a file.
+type SynError {
+    file: Str
+    pos: Pos
+    msg: Str
+    hint: Str
+}
+
+// StrPart is one piece of a string literal: plain text, or the source of
+// an {expression} inside it.
+type StrPart {
+    text: Str
+    is_expr: Bool
+    pos: Pos
+}
+
+// Comment is a // comment. trailing is true when code comes before it on
+// the same line.
+type Comment {
+    text: Str
+    pos: Pos
+    trailing: Bool
+}
+
+// Effect is one entry in a uses list, like net(api.stripe.com). arg is
+// empty when the effect is not narrowed.
+type Effect {
+    name: Str
+    arg: Str
+    pos: Pos
+}
+
+// TypeExpr is a type as written. name is Int, List, Fn, "()", "tuple" or
+// "or"; args are type arguments, or the parameters of a Fn.
+type TypeExpr {
+    name: Str
+    args: List[TypeExpr]
+    ret: Option[TypeExpr]
+    effects: List[Effect]
+    pos: Pos
+}
+
+type TypeParam {
+    name: Str
+    pos: Pos
+}
+
+type Field {
+    name: Str
+    ty: TypeExpr
+    pos: Pos
+}
+
+type Variant {
+    name: Str
+    payload: List[TypeExpr]
+    pos: Pos
+}
+
+type Param {
+    name: Str
+    ty: TypeExpr
+    is_mut: Bool
+    pos: Pos
+}
+
+// ---- expressions ----
+
+enum Expr {
+    IntLit(ENum)
+    DecLit(ENum)
+    StrLit(EStr)
+    BoolLit(EBool)
+    UnitLit(EAt)
+    Name(EName)
+    ListLit(EList)
+    TupleLit(EList)
+    MapLit(EMap)
+    Call(ECall)
+    Field(EField)
+    Index(EIndex)
+    Unary(EUnary)
+    Binary(EBinary)
+    If(EIf)
+    Match(EMatch)
+    Block(EBlock)
+    Lambda(ELambda)
+    Try(ETry)
+    With(EWith)
+    Ok(EWrap)
+    Err(EWrap)
+}
+
+type EAt {
+    id: Int
+    pos: Pos
+}
+
+type ENum {
+    id: Int
+    pos: Pos
+    text: Str
+    unit_name: Str
+}
+
+type EStr {
+    id: Int
+    pos: Pos
+    parts: List[StrPart]
+    exprs: List[Expr]
+}
+
+type EBool {
+    id: Int
+    pos: Pos
+    value: Bool
+}
+
+type EName {
+    id: Int
+    pos: Pos
+    name: Str
+}
+
+type EList {
+    id: Int
+    pos: Pos
+    elems: List[Expr]
+}
+
+type EMap {
+    id: Int
+    pos: Pos
+    map_keys: List[Expr]
+    vals: List[Expr]
+}
+
+// Arg is a call argument. name is set for named arguments.
+type Arg {
+    name: Str
+    is_mut: Bool
+    value: Expr
+}
+
+type ECall {
+    id: Int
+    pos: Pos
+    callee: Expr
+    args: List[Arg]
+}
+
+// EField is x.name. It also stands for qualified names like Status.Paid.
+type EField {
+    id: Int
+    pos: Pos
+    x: Expr
+    name: Str
+}
+
+type EIndex {
+    id: Int
+    pos: Pos
+    x: Expr
+    index: Expr
+}
+
+type EUnary {
+    id: Int
+    pos: Pos
+    op: Str
+    x: Expr
+}
+
+type EBinary {
+    id: Int
+    pos: Pos
+    op: Str
+    x: Expr
+    y: Expr
+}
+
+type EIf {
+    id: Int
+    pos: Pos
+    cond: Expr
+    then_block: EBlock
+    else_part: Option[Expr]
+}
+
+type MatchArm {
+    pat: Pattern
+    guard: Option[Expr]
+    reason: Str
+    body: Expr
+    pos: Pos
+}
+
+type EMatch {
+    id: Int
+    pos: Pos
+    x: Expr
+    arms: List[MatchArm]
+    end_pos: Pos
+}
+
+type EBlock {
+    id: Int
+    pos: Pos
+    stmts: List[Stmt]
+    end_pos: Pos
+}
+
+type ELambda {
+    id: Int
+    pos: Pos
+    params: List[Param]
+    ret: Option[TypeExpr]
+    effects: List[Effect]
+    body: EBlock
+}
+
+type ETry {
+    id: Int
+    pos: Pos
+    x: Expr
+    else_part: Option[Expr]
+}
+
+type EWith {
+    id: Int
+    pos: Pos
+    x: Expr
+    args: List[Arg]
+}
+
+type EWrap {
+    id: Int
+    pos: Pos
+    x: Expr
+}
+
+// ---- patterns ----
+
+enum Pattern {
+    Wild(Pos)
+    Bind(PBind)
+    Lit(PLit)
+    Variant(PVariant)
+    Tuple(PTuple)
+    Record(PRecord)
+}
+
+type PBind {
+    pos: Pos
+    name: Str
+}
+
+type PLit {
+    pos: Pos
+    lit: Expr
+}
+
+// PVariant matches an enum variant, ok(..) or err(..). qual is the
+// optional enum name in Status.Paid.
+type PVariant {
+    pos: Pos
+    qual: Str
+    name: Str
+    args: List[Pattern]
+}
+
+type PTuple {
+    pos: Pos
+    elems: List[Pattern]
+}
+
+type FieldPat {
+    name: Str
+    pat: Pattern
+    pos: Pos
+}
+
+type PRecord {
+    pos: Pos
+    name: Str
+    fields: List[FieldPat]
+}
+
+// ---- statements ----
+
+// Span holds the first and last position of a statement or declaration.
+type Span {
+    start: Pos
+    end_pos: Pos
+}
+
+enum Stmt {
+    Let(SLet)
+    Assign(SAssign)
+    Return(SReturn)
+    Break(Span)
+    Continue(Span)
+    For(SFor)
+    While(SWhile)
+    Expect(SExpect)
+    ExprStmt(SExpr)
+}
+
+// SLet is let or var. pat is set instead of name when the value is taken
+// apart, as in let (q, r) = pair.
+type SLet {
+    id: Int
+    span: Span
+    name: Str
+    pat: Option[PTuple]
+    is_var: Bool
+    ty: Option[TypeExpr]
+    value: Expr
+}
+
+type SAssign {
+    span: Span
+    target: Expr
+    value: Expr
+}
+
+type SReturn {
+    span: Span
+    value: Option[Expr]
+}
+
+type SFor {
+    span: Span
+    name: Str
+    pat: Option[PTuple]
+    iter: Expr
+    body: EBlock
+}
+
+type SWhile {
+    span: Span
+    cond: Expr
+    body: EBlock
+}
+
+type SExpect {
+    span: Span
+    cond: Expr
+    src: Str
+}
+
+type SExpr {
+    span: Span
+    x: Expr
+}
+
+// ---- declarations ----
+
+enum Decl {
+    Use(DUse)
+    UnitDecl(DName)
+    Record(DType)
+    EnumDecl(DEnum)
+    Func(DFn)
+    Const(DConst)
+    Example(DExample)
+}
+
+type DUse {
+    span: Span
+    module: Str
+    names: List[Str]
+}
+
+type DName {
+    span: Span
+    name: Str
+}
+
+type DType {
+    span: Span
+    name: Str
+    type_params: List[TypeParam]
+    fields: List[Field]
+}
+
+type DEnum {
+    span: Span
+    name: Str
+    type_params: List[TypeParam]
+    variants: List[Variant]
+}
+
+// Gives is a postcondition. When pat is set, cond is only checked when
+// the result matches it.
+type Gives {
+    pat: Option[Pattern]
+    cond: Expr
+}
+
+type DFn {
+    span: Span
+    name: Str
+    type_params: List[TypeParam]
+    params: List[Param]
+    ret: Option[TypeExpr]
+    err_type: Option[TypeExpr]
+    effects: List[Effect]
+    needs_list: List[Expr]
+    gives_list: List[Gives]
+    body: EBlock
+}
+
+type DConst {
+    span: Span
+    name: Str
+    ty: Option[TypeExpr]
+    value: Expr
+}
+
+type DExample {
+    span: Span
+    name: Str
+    body: EBlock
+}
+
+type File {
+    name: Str
+    decls: List[Decl]
+    comments: List[Comment]
+}
+
+// ---- helpers ----
+
+// expr_pos is where an expression starts, for error messages.
+fn expr_pos(e: Expr) -> Pos {
+    match e {
+        IntLit(n) => n.pos
+        DecLit(n) => n.pos
+        StrLit(s) => s.pos
+        BoolLit(b) => b.pos
+        UnitLit(u) => u.pos
+        Name(n) => n.pos
+        ListLit(l) => l.pos
+        TupleLit(l) => l.pos
+        MapLit(m) => m.pos
+        Call(c) => c.pos
+        Field(f) => f.pos
+        Index(ix) => ix.pos
+        Unary(u) => u.pos
+        Binary(b) => b.pos
+        If(i) => i.pos
+        Match(m) => m.pos
+        Block(b) => b.pos
+        Lambda(l) => l.pos
+        Try(t) => t.pos
+        With(w) => w.pos
+        Ok(o) => o.pos
+        Err(o) => o.pos
+    }
+}
+
+// expr_id is the id of an expression.
+fn expr_id(e: Expr) -> Int {
+    match e {
+        IntLit(n) => n.id
+        DecLit(n) => n.id
+        StrLit(s) => s.id
+        BoolLit(b) => b.id
+        UnitLit(u) => u.id
+        Name(n) => n.id
+        ListLit(l) => l.id
+        TupleLit(l) => l.id
+        MapLit(m) => m.id
+        Call(c) => c.id
+        Field(f) => f.id
+        Index(ix) => ix.id
+        Unary(u) => u.id
+        Binary(b) => b.id
+        If(i) => i.id
+        Match(m) => m.id
+        Block(b) => b.id
+        Lambda(l) => l.id
+        Try(t) => t.id
+        With(w) => w.id
+        Ok(o) => o.id
+        Err(o) => o.id
+    }
+}
+
+fn pattern_pos(p: Pattern) -> Pos {
+    match p {
+        Wild(at) => at
+        Bind(b) => b.pos
+        Lit(l) => l.pos
+        Variant(v) => v.pos
+        Tuple(t) => t.pos
+        Record(r) => r.pos
+    }
+}
+
+fn stmt_span(s: Stmt) -> Span {
+    match s {
+        Let(l) => l.span
+        Assign(a) => a.span
+        Return(r) => r.span
+        Break(sp) => sp
+        Continue(sp) => sp
+        For(f) => f.span
+        While(w) => w.span
+        Expect(e) => e.span
+        ExprStmt(e) => e.span
+    }
+}
+
+fn decl_span(d: Decl) -> Span {
+    match d {
+        Use(u) => u.span
+        UnitDecl(u) => u.span
+        Record(t) => t.span
+        EnumDecl(e) => e.span
+        Func(f) => f.span
+        Const(c) => c.span
+        Example(e) => e.span
+    }
+}
+
+fn pos_str(p: Pos) -> Str {
+    "{p.line}:{p.col}"
+}
+
+// error_text is an error as the command line prints it.
+fn error_text(e: SynError) -> Str {
+    let head = "{e.file}:{pos_str(e.pos)}: {e.msg}"
+    if e.hint == "" {
+        return head
+    }
+    "{head}\n    hint: {e.hint}"
+}
+
+fn effect_str(e: Effect) -> Str {
+    if e.arg == "" {
+        return e.name
+    }
+    "{e.name}({e.arg})"
+}
+
+fn no_type() -> Option[TypeExpr] {
+    Option.None
+}
+
+fn no_expr() -> Option[Expr] {
+    Option.None
+}

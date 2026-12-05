@@ -1,0 +1,686 @@
+// The Go type for each Glass type, and the helper functions that compare,
+// print and share values of a type.
+//
+// Every Glass type maps to one Go type:
+//
+//     Int, Int[u]   int64 (units are checked at compile time and only kept for printing)
+//     Dec, Dec[u]   rt.Dec
+//     Str           string
+//     Bool          bool
+//     ()            rt.Unit
+//     List[T]       rt.List[T]
+//     Map[K, V]     rt.Map[K, V]
+//     T or E        rt.Result[T, E]
+//     record        a Go struct
+//     enum          a Go interface, with one struct per variant
+//     Fn(A) -> R    func(int32, A) R, where the int32 is the call position
+//
+// Generic Glass code is written once per set of type arguments, so every
+// type here is concrete.
+
+use types.{Ty, Named, TypeTable, ty_str, record_fields, enum_variants}
+use gen.{Gen}
+use text.{go_quote}
+
+// tkey is a name for a type that is the same for identical types.
+fn tkey(t: Ty) -> Str {
+    match t {
+        Basic(_, _) => ty_str(t)
+        ListOf(el) => "List[" + tkey(el) + "]"
+        MapOf(k, v) => "Map[" + tkey(k) + "," + tkey(v) + "]"
+        TupleOf(elems) => "Tup" + arg_keys(elems)
+        ResultOf(o, e) => "Res[" + tkey(o) + "," + tkey(e) + "]"
+        RecordOf(n) => "R:" + n.module + "." + n.name + arg_keys(n.args)
+        EnumOf(n) => "E:" + n.module + "." + n.name + arg_keys(n.args)
+        FnOf(f) => {
+            var ps: List[Str] = []
+            for p in f.params {
+                push(mut ps, tkey(p))
+            }
+            "Fn(" + join(ps, ",") + ")" + tkey(f.ret)
+        }
+        Never => "()"
+        Unknown => panic("compile: a type is not known; add a type annotation")
+        Var(tv) => panic("compile: unexpected type variable " + tv.name)
+        Invalid => panic("compile: unexpected invalid type")
+    }
+}
+
+fn arg_keys(args: List[Ty]) -> Str {
+    if len(args) == 0 {
+        return ""
+    }
+    var ks: List[Str] = []
+    for a in args {
+        push(mut ks, tkey(a))
+    }
+    "[" + join(ks, ",") + "]"
+}
+
+// type_id is a small number for a type, used in generated names.
+fn type_id(mut g: Gen, t: Ty) -> Int {
+    let k = tkey(t)
+    match get(g.type_ids, k) {
+        Some(n) => {
+            return n
+        }
+        None => ()
+    }
+    let n = len(g.type_ids)
+    g.type_ids[k] = n
+    n
+}
+
+fn ident(s: Str) -> Str {
+    var out: List[Str] = []
+    for ch in chars(s) {
+        let n = char_code(ch)
+        if ch == "_" or n >= 48 and n <= 57 or n >= 97 and n <= 122 or n >= 65 and n <= 90 {
+            push(mut out, ch)
+        } else {
+            push(mut out, "_")
+        }
+    }
+    join(out, "")
+}
+
+fn gotype(mut g: Gen, t: Ty) -> Str {
+    match t {
+        Basic(name, _) => {
+            if name == "Int" {
+                return "int64"
+            }
+            if name == "Dec" {
+                return "rt.Dec"
+            }
+            if name == "Str" {
+                return "string"
+            }
+            if name == "Bool" {
+                return "bool"
+            }
+            if name == "()" {
+                return "rt.Unit"
+            }
+            if name == "Range" {
+                return "rt.Range"
+            }
+            panic("compile: unexpected type " + name)
+        }
+        ListOf(el) => "rt.List[" + gotype(mut g, el) + "]"
+        MapOf(k, v) => {
+            let kt = gotype(mut g, k)
+            "rt.Map[" + kt + ", " + gotype(mut g, v) + "]"
+        }
+        TupleOf(_) => tuple_type(mut g, t)
+        ResultOf(o, e) => {
+            let ot = gotype(mut g, o)
+            "rt.Result[" + ot + ", " + gotype(mut g, e) + "]"
+        }
+        RecordOf(n) => record_type(mut g, t, n)
+        EnumOf(n) => enum_type(mut g, t, n)
+        FnOf(f) => {
+            var out = ["func(int32"]
+            for p in f.params {
+                push(mut out, ", " + gotype(mut g, p))
+            }
+            push(mut out, ") " + gotype(mut g, f.ret))
+            join(out, "")
+        }
+        Never => "rt.Unit"
+        Unknown => panic("compile: a type is not known; add a type annotation")
+        Var(tv) => panic("compile: unexpected type variable " + tv.name)
+        Invalid => panic("compile: unexpected invalid type")
+    }
+}
+
+fn record_type(mut g: Gen, t: Ty, n: Named) -> Str {
+    let name = "R{type_id(mut g, t)}_{ident(n.name)}"
+    if contains(g.declared, name) {
+        return name
+    }
+    g.declared[name] = true
+    var sb = ["// " + ty_str(t) + "\ntype " + name + " struct \{\n"]
+    for f in record_fields(g.c.tt, n) {
+        let gt = gotype(mut g, f.ty)
+        push(mut sb, "\tF_{f.name} {gt}\n")
+    }
+    push(mut sb, "\}\n\n")
+    push(mut g.types, join(sb, ""))
+    name
+}
+
+fn tuple_type(mut g: Gen, t: Ty) -> Str {
+    let name = "T{type_id(mut g, t)}"
+    if contains(g.declared, name) {
+        return name
+    }
+    g.declared[name] = true
+    var sb = ["// " + ty_str(t) + "\ntype " + name + " struct \{\n"]
+    match t {
+        TupleOf(elems) => {
+            for (k, e) in enumerate(elems) {
+                let gt = gotype(mut g, e)
+                push(mut sb, "\tF{k} {gt}\n")
+            }
+        }
+        _ because "only tuples come here" => ()
+    }
+    push(mut sb, "\}\n\n")
+    push(mut g.types, join(sb, ""))
+    name
+}
+
+fn enum_type(mut g: Gen, t: Ty, en: Named) -> Str {
+    let n = type_id(mut g, t)
+    let name = "E{n}_{ident(en.name)}"
+    if contains(g.declared, name) {
+        return name
+    }
+    g.declared[name] = true
+    var sb = ["// " + ty_str(t) + "\ntype " + name + " interface\{ tag{n}() int \}\n\n"]
+    for (i, v) in enumerate(enum_variants(g.c.tt, en)) {
+        let vt = name + "_" + v.name
+        push(mut sb, "type " + vt + " struct \{")
+        for (k, p) in enumerate(v.payload) {
+            if k == 0 {
+                push(mut sb, "\n")
+            }
+            let gt = gotype(mut g, p)
+            push(mut sb, "\tF{k} {gt}\n")
+        }
+        push(mut sb, "\}\n\nfunc (" + vt + ") tag{n}() int \{ return {i} \}\n\n")
+    }
+    push(mut g.types, join(sb, ""))
+    name
+}
+
+fn named_of(t: Ty) -> Named {
+    match t {
+        RecordOf(n) => n
+        EnumOf(n) => n
+        _ because "only records and enums have a declaration" => panic(
+            "compile: expected a record or enum, got " + ty_str(t),
+        )
+    }
+}
+
+// variant is the Go struct type for one enum variant.
+fn variant(mut g: Gen, t: Ty, name: Str) -> Str {
+    enum_type(mut g, t, named_of(t)) + "_" + name
+}
+
+fn tag(mut g: Gen, t: Ty) -> Str {
+    "tag{type_id(mut g, t)}()"
+}
+
+fn variant_index(g: Gen, t: Ty, name: Str) -> Int {
+    for (i, v) in enumerate(enum_variants(g.c.tt, named_of(t))) {
+        if v.name == name {
+            return i
+        }
+    }
+    -1
+}
+
+// has_containers says whether values of t hold a list or map, which must
+// be shared when copied.
+fn has_containers(tt: TypeTable, t: Ty) -> Bool {
+    var seen: Map[Str, Bool] = [:]
+    containers(tt, t, mut seen)
+}
+
+// containers walks t. seen is keyed by type key, because a recursive
+// generic enum makes a new instance each time it is unfolded.
+fn containers(tt: TypeTable, t: Ty, mut seen: Map[Str, Bool]) -> Bool {
+    match t {
+        ListOf(_) => true
+        MapOf(_, _) => true
+        ResultOf(o, e) => containers(tt, o, mut seen) or containers(tt, e, mut seen)
+        TupleOf(elems) => {
+            for e in elems {
+                if containers(tt, e, mut seen) {
+                    return true
+                }
+            }
+            false
+        }
+        RecordOf(n) => {
+            let k = tkey(t)
+            if contains(seen, k) {
+                return false
+            }
+            seen[k] = true
+            for f in record_fields(tt, n) {
+                if containers(tt, f.ty, mut seen) {
+                    return true
+                }
+            }
+            false
+        }
+        EnumOf(n) => {
+            let k = tkey(t)
+            if contains(seen, k) {
+                return false
+            }
+            seen[k] = true
+            for v in enum_variants(tt, n) {
+                for p in v.payload {
+                    if containers(tt, p, mut seen) {
+                        return true
+                    }
+                }
+            }
+            false
+        }
+        _ because "other types hold no containers" => false
+    }
+}
+
+fn hc(g: Gen, t: Ty) -> Bool {
+    has_containers(g.c.tt, t)
+}
+
+// first_time marks a helper as written and says whether it was new.
+fn first_time(mut g: Gen, name: Str) -> Bool {
+    if contains(g.declared, name) {
+        return false
+    }
+    g.declared[name] = true
+    true
+}
+
+// eq_fn is the name of a func(a, b T) bool.
+fn eq_fn(mut g: Gen, t: Ty) -> Str {
+    let gt = gotype(mut g, t)
+    let name = "eq{type_id(mut g, t)}"
+    if not first_time(mut g, name) {
+        return name
+    }
+    var sb = ["func " + name + "(a, b " + gt + ") bool \{\n"]
+    match t {
+        Basic(bname, _) => if bname == "Dec" { push(mut sb, "\treturn rt.CmpD(a, b) == 0\n") } else { push(
+            mut sb,
+            "\treturn a == b\n",
+        ) }
+        ListOf(el) => {
+            let e = eq_fn(mut g, el)
+            push(mut sb, "\treturn rt.Equal(a, b, " + e + ")\n")
+        }
+        MapOf(_, v) => {
+            let ops = map_ops(mut g, t)
+            let e = eq_fn(mut g, v)
+            push(mut sb, "\treturn rt.MapEqual(a, b, " + ops + ", " + e + ")\n")
+        }
+        ResultOf(o, e) => {
+            let a = eq_expr(mut g, o, "a.V", "b.V")
+            let b = eq_expr(mut g, e, "a.E", "b.E")
+            push(
+                mut sb,
+                "\tif a.Ok != b.Ok \{\n\t\treturn false\n\t\}\n\tif a.Ok \{\n\t\treturn " + a + "\n\t\}\n\treturn " + b + "\n",
+            )
+        }
+        TupleOf(elems) => {
+            var parts: List[Str] = []
+            for (k, e) in enumerate(elems) {
+                push(mut parts, eq_expr(mut g, e, "a.F{k}", "b.F{k}"))
+            }
+            push(mut sb, "\treturn " + join(parts, " && ") + "\n")
+        }
+        RecordOf(n) => {
+            var parts: List[Str] = []
+            for f in record_fields(g.c.tt, n) {
+                push(mut parts, eq_expr(mut g, f.ty, "a.F_" + f.name, "b.F_" + f.name))
+            }
+            if len(parts) == 0 {
+                parts = ["true"]
+            }
+            push(mut sb, "\treturn " + join(parts, " && ") + "\n")
+        }
+        EnumOf(n) => {
+            let tg = tag(mut g, t)
+            push(
+                mut sb,
+                "\tif a." + tg + " != b." + tg + " \{\n\t\treturn false\n\t\}\n\tswitch a := a.(type) \{\n",
+            )
+            for v in enum_variants(g.c.tt, n) {
+                if len(v.payload) == 0 {
+                    continue
+                }
+                let vt = variant(mut g, t, v.name)
+                push(mut sb, "\tcase " + vt + ":\n\t\tb := b.(" + vt + ")\n")
+                var parts: List[Str] = []
+                for (k, p) in enumerate(v.payload) {
+                    push(mut parts, eq_expr(mut g, p, "a.F{k}", "b.F{k}"))
+                }
+                push(mut sb, "\t\treturn " + join(parts, " && ") + "\n")
+            }
+            push(mut sb, "\tdefault:\n\t\t_ = a\n\t\}\n\treturn true\n")
+        }
+        _ because "other types are never equal" => push(mut sb, "\treturn false\n")
+    }
+    push(mut sb, "\}\n\n")
+    push(mut g.helpers, join(sb, ""))
+    name
+}
+
+// eq_expr compares two Go expressions of type t.
+fn eq_expr(mut g: Gen, t: Ty, a: Str, b: Str) -> Str {
+    match t {
+        Basic(name, _) => if name != "Dec" {
+            return "(" + a + " == " + b + ")"
+        }
+        _ because "other types compare with a helper" => ()
+    }
+    eq_fn(mut g, t) + "(" + a + ", " + b + ")"
+}
+
+// repr_fn is the name of a func(T) string that prints a value as Glass
+// source would write it.
+fn repr_fn(mut g: Gen, t: Ty) -> Str {
+    repr_or_key(mut g, t, false)
+}
+
+// key_fn is the name of a func(T) string that gives a different string
+// for every value of t that == tells apart. It is like repr, but decimals
+// are exact and map entries are sorted.
+fn key_fn(mut g: Gen, t: Ty) -> Str {
+    repr_or_key(mut g, t, true)
+}
+
+fn repr_or_key(mut g: Gen, t: Ty, exact: Bool) -> Str {
+    let gt = gotype(mut g, t)
+    let prefix = if exact { "key" } else { "repr" }
+    let name = "{prefix}{type_id(mut g, t)}"
+    if not first_time(mut g, name) {
+        return name
+    }
+    var sb = ["func " + name + "(v " + gt + ") string \{\n"]
+    match t {
+        Basic(bname, u) => {
+            if bname == "Int" {
+                push(mut sb, "\treturn rt.ReprInt(v, " + go_quote(u) + ")\n")
+            } else if bname == "Dec" {
+                if exact {
+                    push(mut sb, "\treturn rt.DecKey(v)\n")
+                } else {
+                    push(mut sb, "\treturn rt.ReprDec(v, " + go_quote(u) + ")\n")
+                }
+            } else if bname == "Str" {
+                push(mut sb, "\treturn rt.ReprStr(v)\n")
+            } else if bname == "Bool" {
+                push(mut sb, "\treturn rt.ReprBool(v)\n")
+            } else if bname == "()" {
+                push(mut sb, "\treturn \"()\"\n")
+            } else if bname == "Range" {
+                push(mut sb, "\treturn rt.ReprRange(v)\n")
+            }
+        }
+        ListOf(el) => {
+            let s = repr_or_key(mut g, el, exact)
+            push(mut sb, "\treturn rt.ReprList(v, " + s + ")\n")
+        }
+        MapOf(k, v) => {
+            let ks = repr_or_key(mut g, k, exact)
+            let vs = repr_or_key(mut g, v, exact)
+            if exact {
+                push(mut sb, "\treturn rt.KeyMap(v, " + ks + ", " + vs + ")\n")
+            } else {
+                push(mut sb, "\treturn rt.ReprMap(v, " + ks + ", " + vs + ")\n")
+            }
+        }
+        ResultOf(o, e) => {
+            var okv = "\"ok(\" + " + repr_or_key(mut g, o, exact) + "(v.V) + \")\""
+            if is_unit_ty(o) {
+                okv = "\"ok()\""
+            }
+            let es = repr_or_key(mut g, e, exact)
+            push(
+                mut sb,
+                "\tif v.Ok \{\n\t\treturn " + okv + "\n\t\}\n\treturn \"err(\" + " + es + "(v.E) + \")\"\n",
+            )
+        }
+        TupleOf(elems) => {
+            var parts = ["\"(\""]
+            for (k, e) in enumerate(elems) {
+                if k > 0 {
+                    push(mut parts, "\", \"")
+                }
+                let s = repr_or_key(mut g, e, exact)
+                push(mut parts, "{s}(v.F{k})")
+            }
+            push(mut parts, "\")\"")
+            push(mut sb, "\treturn " + join(parts, " + ") + "\n")
+        }
+        RecordOf(n) => {
+            var parts = [go_quote(n.name + "(")]
+            for (i, f) in enumerate(record_fields(g.c.tt, n)) {
+                let sep = if i == 0 { "" } else { ", " }
+                push(mut parts, go_quote(sep + f.name + ": "))
+                push(mut parts, repr_or_key(mut g, f.ty, exact) + "(v.F_" + f.name + ")")
+            }
+            push(mut parts, "\")\"")
+            push(mut sb, "\treturn " + join(parts, " + ") + "\n")
+        }
+        EnumOf(n) => {
+            push(mut sb, "\tswitch a := v.(type) \{\n")
+            for vr in enum_variants(g.c.tt, n) {
+                push(mut sb, "\tcase " + variant(mut g, t, vr.name) + ":\n")
+                let label = n.name + "." + vr.name
+                if len(vr.payload) == 0 {
+                    push(mut sb, "\t\treturn " + go_quote(label) + "\n")
+                    continue
+                }
+                var parts = [go_quote(label + "(")]
+                for (k, p) in enumerate(vr.payload) {
+                    if k > 0 {
+                        push(mut parts, "\", \"")
+                    }
+                    let s = repr_or_key(mut g, p, exact)
+                    push(mut parts, "{s}(a.F{k})")
+                }
+                push(mut parts, "\")\"")
+                push(mut sb, "\t\treturn " + join(parts, " + ") + "\n")
+            }
+            push(mut sb, "\tdefault:\n\t\t_ = a\n\t\}\n\treturn \"?\"\n")
+        }
+        FnOf(_) => push(mut sb, "\treturn \"<fn>\"\n")
+        _ because "other types print as a question mark" => push(mut sb, "\treturn \"?\"\n")
+    }
+    push(mut sb, "\}\n\n")
+    push(mut g.helpers, join(sb, ""))
+    name
+}
+
+fn is_unit_ty(t: Ty) -> Bool {
+    match t {
+        Basic(name, _) => name == "()"
+        _ because "only () is the unit type" => false
+    }
+}
+
+// show_expr turns a value into text the way print and "{x}" do: like
+// repr, but text is not quoted.
+fn show_expr(mut g: Gen, t: Ty, x: Str) -> Str {
+    match t {
+        Basic(name, u) => {
+            if name == "Str" {
+                return x
+            }
+            if name == "Int" {
+                return "rt.ReprInt(" + x + ", " + go_quote(u) + ")"
+            }
+        }
+        _ because "other types print with a helper" => ()
+    }
+    repr_fn(mut g, t) + "(" + x + ")"
+}
+
+// sh_fn is a func(T) that marks the lists and maps inside a value as
+// shared, or "nil" when values of t hold none.
+fn sh_fn(mut g: Gen, t: Ty) -> Str {
+    if not hc(g, t) {
+        return "nil"
+    }
+    let gt = gotype(mut g, t)
+    let name = "sh{type_id(mut g, t)}"
+    if not first_time(mut g, name) {
+        return name
+    }
+    var sb = ["func " + name + "(v " + gt + ") \{\n"]
+    match t {
+        ListOf(_) => push(mut sb, "\trt.Share(v)\n")
+        MapOf(_, _) => push(mut sb, "\trt.ShareMap(v)\n")
+        ResultOf(o, e) => {
+            push(mut sb, "\tif v.Ok \{\n")
+            if hc(g, o) {
+                push(mut sb, "\t\t" + sh_fn(mut g, o) + "(v.V)\n")
+            }
+            push(mut sb, "\t\} else \{\n")
+            if hc(g, e) {
+                push(mut sb, "\t\t" + sh_fn(mut g, e) + "(v.E)\n")
+            }
+            push(mut sb, "\t\}\n")
+        }
+        TupleOf(elems) => {
+            for (k, e) in enumerate(elems) {
+                if hc(g, e) {
+                    let s = sh_fn(mut g, e)
+                    push(mut sb, "\t{s}(v.F{k})\n")
+                }
+            }
+        }
+        RecordOf(n) => {
+            for f in record_fields(g.c.tt, n) {
+                if hc(g, f.ty) {
+                    push(mut sb, "\t" + sh_fn(mut g, f.ty) + "(v.F_" + f.name + ")\n")
+                }
+            }
+        }
+        EnumOf(n) => {
+            push(mut sb, "\tswitch a := v.(type) \{\n")
+            for vr in enum_variants(g.c.tt, n) {
+                var ls: List[Str] = []
+                for (k, p) in enumerate(vr.payload) {
+                    if hc(g, p) {
+                        let s = sh_fn(mut g, p)
+                        push(mut ls, "\t\t{s}(a.F{k})\n")
+                    }
+                }
+                if len(ls) > 0 {
+                    push(mut sb, "\tcase " + variant(mut g, t, vr.name) + ":\n" + join(ls, ""))
+                }
+            }
+            push(mut sb, "\tdefault:\n\t\t_ = a\n\t\}\n")
+        }
+        _ because "other types hold no containers" => ()
+    }
+    push(mut sb, "\}\n\n")
+    push(mut g.helpers, join(sb, ""))
+    name
+}
+
+// share marks the containers in x as shared and gives back x.
+fn share(mut g: Gen, t: Ty, x: Str) -> Str {
+    if not hc(g, t) {
+        return x
+    }
+    match t {
+        ListOf(_) => {
+            return "rt.Share(" + x + ")"
+        }
+        MapOf(_, _) => {
+            return "rt.ShareMap(" + x + ")"
+        }
+        _ because "other types share through a helper" => ()
+    }
+    let sh = sh_fn(mut g, t)
+    let gt = gotype(mut g, t)
+    let name = "shv{type_id(mut g, t)}"
+    if first_time(mut g, name) {
+        push(
+            mut g.helpers,
+            "func " + name + "(v " + gt + ") " + gt + " \{\n\t" + sh + "(v)\n\treturn v\n\}\n\n",
+        )
+    }
+    name + "(" + x + ")"
+}
+
+// less_fn is a func(a, b T) bool for Int, Dec or Str.
+fn less_fn(mut g: Gen, t: Ty) -> Str {
+    let gt = gotype(mut g, t)
+    let name = "lt{type_id(mut g, t)}"
+    if first_time(mut g, name) {
+        push(
+            mut g.helpers,
+            "func " + name + "(a, b " + gt + ") bool \{\n\treturn " + less_expr(t, "a", "b") + "\n\}\n\n",
+        )
+    }
+    name
+}
+
+fn is_dec(t: Ty) -> Bool {
+    match t {
+        Basic(name, _) => name == "Dec"
+        _ because "only Dec is a decimal" => false
+    }
+}
+
+fn less_expr(t: Ty, a: Str, b: Str) -> Str {
+    if is_dec(t) {
+        return "rt.CmpD(" + a + ", " + b + ") < 0"
+    }
+    a + " < " + b
+}
+
+// cmp_expr compares two ordered values with op (<, <=, >, >=).
+fn cmp_expr(t: Ty, op: Str, a: Str, b: Str) -> Str {
+    if is_dec(t) {
+        return "(rt.CmpD(" + a + ", " + b + ") " + op + " 0)"
+    }
+    "(" + a + " " + op + " " + b + ")"
+}
+
+// hash_fn is a func(K) any giving a comparable stand-in for a map key.
+fn hash_fn(mut g: Gen, t: Ty) -> Str {
+    let gt = gotype(mut g, t)
+    let name = "hash{type_id(mut g, t)}"
+    if not first_time(mut g, name) {
+        return name
+    }
+    var sb = ["func " + name + "(v " + gt + ") any \{\n"]
+    let plain = match t {
+        Basic(bname, _) => bname != "Dec"
+        _ because "other types hash through their key" => false
+    }
+    if plain {
+        push(mut sb, "\treturn v\n")
+    } else {
+        push(mut sb, "\treturn " + key_fn(mut g, t) + "(v)\n")
+    }
+    push(mut sb, "\}\n\n")
+    push(mut g.helpers, join(sb, ""))
+    name
+}
+
+// map_ops is a pointer to the shared rt.MapOps for a map type.
+fn map_ops(mut g: Gen, t: Ty) -> Str {
+    let name = "mapops{type_id(mut g, t)}"
+    if first_time(mut g, name) {
+        match t {
+            MapOf(k, v) => {
+                let kt = gotype(mut g, k)
+                let vt = gotype(mut g, v)
+                let h = hash_fn(mut g, k)
+                let sk = sh_fn(mut g, k)
+                let sv = sh_fn(mut g, v)
+                push(
+                    mut g.helpers,
+                    "var " + name + " = rt.MapOps[" + kt + ", " + vt + "]\{Hash: " + h + ", ShareK: " + sk + ", ShareV: " + sv + "\}\n\n",
+                )
+            }
+            _ because "only maps have map ops" => panic("compile: map_ops needs a map")
+        }
+    }
+    "&" + name
+}

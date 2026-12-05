@@ -1,0 +1,413 @@
+// The lexer splits Glass source text into tokens and comments.
+
+use ast.{Pos, SynError, StrPart, Comment}
+use text.{quote_rune}
+
+enum TokKind {
+    EndOfFile
+    Newline
+    Ident
+    IntTok
+    DecTok
+    StrTok
+    Keyword
+    Punct
+}
+
+type Token {
+    kind: TokKind
+    text: Str
+    unit_name: Str
+    parts: List[StrPart]
+    pos: Pos
+    end_pos: Pos
+}
+
+const keywords = [
+    "fn",
+    "let",
+    "var",
+    "if",
+    "else",
+    "match",
+    "for",
+    "in",
+    "while",
+    "return",
+    "break",
+    "continue",
+    "const",
+    "true",
+    "false",
+    "and",
+    "or",
+    "not",
+    "type",
+    "enum",
+    "unit",
+    "use",
+    "uses",
+    "needs",
+    "gives",
+    "example",
+    "expect",
+    "try",
+    "mut",
+    "with",
+    "because",
+    "ok",
+    "err",
+]
+
+const puncts = [
+    "..",
+    "->",
+    "=>",
+    "==",
+    "!=",
+    "<=",
+    ">=",
+    "(",
+    ")",
+    "[",
+    "]",
+    "\{",
+    "\}",
+    ",",
+    ":",
+    ".",
+    "=",
+    "+",
+    "-",
+    "*",
+    "/",
+    "%",
+    "<",
+    ">",
+]
+
+fn is_keyword(s: Str) -> Bool {
+    contains(keywords, s)
+}
+
+type Lexer {
+    file: Str
+    src: List[Str]
+    i: Int
+    line: Int
+    col: Int
+    toks: List[Token]
+    comments: List[Comment]
+    depth: List[Str]
+}
+
+// kind_name is a token kind as error messages say it.
+fn kind_name(k: TokKind) -> Str {
+    match k {
+        EndOfFile => "end of file"
+        Newline => "newline"
+        Ident => "name"
+        IntTok => "integer"
+        DecTok => "decimal"
+        StrTok => "string"
+        Keyword => "keyword"
+        Punct => "symbol"
+    }
+}
+
+// token_str is a token as error messages say it.
+fn token_str(t: Token) -> Str {
+    match t.kind {
+        EndOfFile => kind_name(t.kind)
+        Newline => kind_name(t.kind)
+        StrTok => "string"
+        _ because "every other token prints its text" => "\"{t.text}{t.unit_name}\""
+    }
+}
+
+fn lx_peek(lx: Lexer, off: Int) -> Str {
+    if lx.i + off < len(lx.src) {
+        return lx.src[lx.i + off]
+    }
+    ""
+}
+
+fn lx_advance(mut lx: Lexer) -> Str {
+    let c = lx.src[lx.i]
+    lx.i = lx.i + 1
+    if c == "\n" {
+        lx.line = lx.line + 1
+        lx.col = 1
+    } else {
+        lx.col = lx.col + 1
+    }
+    c
+}
+
+// lx_skip moves past one character.
+fn lx_skip(mut lx: Lexer) {
+    let _ = lx_advance(mut lx)
+}
+
+fn lx_pos(lx: Lexer) -> Pos {
+    Pos(line: lx.line, col: lx.col)
+}
+
+fn lx_err(lx: Lexer, p: Pos, msg: Str) -> SynError {
+    SynError(file: lx.file, pos: p, msg: msg, hint: "")
+}
+
+fn lx_emit(mut lx: Lexer, kind: TokKind, text: Str, unit_name: Str, parts: List[StrPart], p: Pos) {
+    let t = Token(
+        kind: kind,
+        text: text,
+        unit_name: unit_name,
+        parts: parts,
+        pos: p,
+        end_pos: lx_pos(lx),
+    )
+    push(mut lx.toks, t)
+}
+
+fn letter(c: Str) -> Bool {
+    c != "" and is_letter(c)
+}
+
+fn digit(c: Str) -> Bool {
+    c != "" and is_digit(c)
+}
+
+// needs_newline says whether a newline after the last token ends a
+// statement, like Go's automatic semicolons.
+fn needs_newline(lx: Lexer) -> Bool {
+    let depth = len(lx.depth)
+    if depth > 0 and lx.depth[depth - 1] != "\{" {
+        return false
+    }
+    let n = len(lx.toks)
+    if n == 0 {
+        return false
+    }
+    let t = lx.toks[n - 1]
+    match t.kind {
+        Ident => true
+        IntTok => true
+        DecTok => true
+        StrTok => true
+        Keyword => contains(["return", "true", "false", "ok", "err"], t.text)
+        Punct => contains([")", "]", "\}"], t.text)
+        _ because "other tokens never end a statement" => false
+    }
+}
+
+// lex splits src into tokens and comments.
+fn lex(file: Str, src: Str) -> (List[Token], List[Comment]) or SynError {
+    var lx = Lexer(
+        file: file,
+        src: chars(src),
+        i: 0,
+        line: 1,
+        col: 1,
+        toks: [],
+        comments: [],
+        depth: [],
+    )
+    try lx_run(mut lx)
+    ok((lx.toks, lx.comments))
+}
+
+fn lx_run(mut lx: Lexer) -> () or SynError {
+    let none: List[StrPart] = []
+    while lx.i < len(lx.src) {
+        let c = lx_peek(lx, 0)
+        if c == "\n" {
+            if needs_newline(lx) {
+                lx_emit(mut lx, TokKind.Newline, "\n", "", none, lx_pos(lx))
+            }
+            lx_skip(mut lx)
+        } else if c == " " or c == "\t" or c == from_char_code(13) {
+            lx_skip(mut lx)
+        } else if c == "/" and lx_peek(lx, 1) == "/" {
+            lx_comment(mut lx)
+        } else if letter(c) or c == "_" {
+            let p = lx_pos(lx)
+            var word: List[Str] = []
+            while lx.i < len(lx.src) and (letter(lx_peek(lx, 0)) or digit(lx_peek(lx, 0)) or lx_peek(
+                lx,
+                0,
+            ) == "_") {
+                push(mut word, lx_advance(mut lx))
+            }
+            let s = join(word, "")
+            if is_keyword(s) {
+                lx_emit(mut lx, TokKind.Keyword, s, "", none, p)
+            } else {
+                lx_emit(mut lx, TokKind.Ident, s, "", none, p)
+            }
+        } else if digit(c) {
+            lx_number(mut lx)
+        } else if c == "\"" {
+            try lx_string(mut lx)
+        } else {
+            try lx_punct(mut lx)
+        }
+    }
+    if needs_newline(lx) {
+        lx_emit(mut lx, TokKind.Newline, "\n", "", none, lx_pos(lx))
+    }
+    lx_emit(mut lx, TokKind.EndOfFile, "", "", none, lx_pos(lx))
+    ok()
+}
+
+fn lx_comment(mut lx: Lexer) {
+    let p = lx_pos(lx)
+    let n = len(lx.toks)
+    let trailing = n > 0 and lx.toks[n - 1].pos.line == p.line and lx.toks[n - 1].kind != TokKind.Newline
+    var body: List[Str] = []
+    while lx.i < len(lx.src) and lx_peek(lx, 0) != "\n" {
+        push(mut body, lx_advance(mut lx))
+    }
+    let comment = Comment(text: trim_right(join(body, "")), pos: p, trailing: trailing)
+    push(mut lx.comments, comment)
+}
+
+// trim_right removes spaces, tabs and carriage returns from the end.
+fn trim_right(s: Str) -> Str {
+    let cs = chars(s)
+    var n = len(cs)
+    while n > 0 and contains([" ", "\t", from_char_code(13)], cs[n - 1]) {
+        n = n - 1
+    }
+    join(slice(cs, 0, n), "")
+}
+
+fn lx_digits(mut lx: Lexer, mut out: List[Str]) {
+    while lx.i < len(lx.src) and (digit(lx_peek(lx, 0)) or lx_peek(lx, 0) == "_") {
+        let c = lx_advance(mut lx)
+        if c != "_" {
+            push(mut out, c)
+        }
+    }
+}
+
+fn lx_number(mut lx: Lexer) {
+    let p = lx_pos(lx)
+    var digits: List[Str] = []
+    lx_digits(mut lx, mut digits)
+    var kind = TokKind.IntTok
+    // A dot only starts a fraction when a digit follows, so 0..10 is a range.
+    if lx_peek(lx, 0) == "." and digit(lx_peek(lx, 1)) {
+        kind = TokKind.DecTok
+        push(mut digits, lx_advance(mut lx))
+        lx_digits(mut lx, mut digits)
+    }
+    var unit_chars: List[Str] = []
+    while lx.i < len(lx.src) and (letter(lx_peek(lx, 0)) or len(unit_chars) > 0 and (digit(
+        lx_peek(lx, 0),
+    ) or lx_peek(lx, 0) == "_")) {
+        push(mut unit_chars, lx_advance(mut lx))
+    }
+    let none: List[StrPart] = []
+    lx_emit(mut lx, kind, join(digits, ""), join(unit_chars, ""), none, p)
+}
+
+fn lx_string(mut lx: Lexer) -> () or SynError {
+    let p = lx_pos(lx)
+    lx_skip(mut lx)
+    var parts: List[StrPart] = []
+    var plain: List[Str] = []
+    while true {
+        if lx.i >= len(lx.src) or lx_peek(lx, 0) == "\n" {
+            return err(lx_err(lx, p, "this string is never closed"))
+        }
+        let c = lx_advance(mut lx)
+        if c == "\"" {
+            flush_plain(mut parts, mut plain)
+            lx_emit(mut lx, TokKind.StrTok, "", "", parts, p)
+            return ok()
+        } else if c == "\\" {
+            if lx.i >= len(lx.src) {
+                return err(lx_err(lx, p, "this string is never closed"))
+            }
+            let e = lx_advance(mut lx)
+            if e == "n" {
+                push(mut plain, "\n")
+            } else if e == "t" {
+                push(mut plain, "\t")
+            } else if contains(["\"", "\\", "\{", "\}"], e) {
+                push(mut plain, e)
+            } else {
+                return err(lx_err(lx, Pos(line: lx.line, col: lx.col - 2), "unknown escape \\{e}"))
+            }
+        } else if c == "\{" {
+            flush_plain(mut parts, mut plain)
+            let ep = lx_pos(lx)
+            var inner: List[Str] = []
+            var depth = 1
+            while depth > 0 {
+                if lx.i >= len(lx.src) or lx_peek(lx, 0) == "\n" {
+                    return err(lx_err(lx, ep, "this \{expression\} inside a string is never closed"))
+                }
+                let d = lx_advance(mut lx)
+                if d == "\{" {
+                    depth = depth + 1
+                } else if d == "\}" {
+                    depth = depth - 1
+                } else if d == "\"" {
+                    return err(lx_err(lx, ep, "strings inside \{expression\} are not allowed"))
+                }
+                if depth > 0 {
+                    push(mut inner, d)
+                }
+            }
+            push(mut parts, StrPart(text: join(inner, ""), is_expr: true, pos: ep))
+        } else {
+            push(mut plain, c)
+        }
+    }
+    ok()
+}
+
+fn flush_plain(mut parts: List[StrPart], mut plain: List[Str]) {
+    if len(plain) > 0 {
+        push(mut parts, StrPart(text: join(plain, ""), is_expr: false, pos: Pos(line: 0, col: 0)))
+        plain = []
+    }
+}
+
+fn lx_punct(mut lx: Lexer) -> () or SynError {
+    let p = lx_pos(lx)
+    for s in puncts {
+        let sc = chars(s)
+        var fits = true
+        for (k, c) in enumerate(sc) {
+            if lx_peek(lx, k) != c {
+                fits = false
+            }
+        }
+        if fits {
+            for _ in sc {
+                lx_skip(mut lx)
+            }
+            if contains(["(", "[", "\{"], s) {
+                push(mut lx.depth, s)
+            } else if contains([")", "]", "\}"], s) and len(lx.depth) > 0 {
+                pop(mut lx.depth)
+            }
+            let none: List[StrPart] = []
+            lx_emit(mut lx, TokKind.Punct, s, "", none, p)
+            return ok()
+        }
+    }
+    let c = lx_peek(lx, 0)
+    if c == "!" {
+        return err(lx_err(lx, p, "Glass has no ! operator"))
+    }
+    if c == "&" or c == "|" {
+        return err(lx_err(lx, p, "Glass uses the words and, or, not instead of symbols"))
+    }
+    if c == "'" {
+        return err(lx_err(lx, p, "strings use double quotes"))
+    }
+    err(lx_err(lx, p, "unexpected character {quote_rune(c)}"))
+}

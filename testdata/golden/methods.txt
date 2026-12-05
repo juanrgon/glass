@@ -1,0 +1,17 @@
+$ glass test testdata/cases/methods.glass
+--- stdout
+PASS  testdata/cases/methods.glass: a dot passes the value as the first argument
+PASS  testdata/cases/methods.glass: a field that holds a function is called, not a top-level function
+PASS  testdata/cases/methods.glass: results from a dot call are copies
+PASS  testdata/cases/methods.glass: try works through a dot
+PASS  testdata/cases/methods.glass: effects work through a dot
+
+5 passed, 0 failed
+--- exit code 0
+
+$ glass run testdata/cases/methods.glass --name Ada
+--- stdout
+receiver
+argument
+12
+--- exit code 0

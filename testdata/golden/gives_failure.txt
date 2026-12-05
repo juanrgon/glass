@@ -1,0 +1,14 @@
+$ glass test testdata/cases/gives_failure.glass
+--- stdout
+
+0 passed, 0 failed
+--- exit code 0
+
+$ glass run testdata/cases/gives_failure.glass --name Ada
+--- stderr
+testdata/cases/gives_failure.glass:2:22: half broke its gives promise: result * 2 == n
+    result is 3
+    result * 2 is 6
+    n is 7
+    at half, called from main at testdata/cases/gives_failure.glass:10:15
+--- exit code 1

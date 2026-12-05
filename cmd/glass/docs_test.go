@@ -5,9 +5,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/juanrgon/glass/internal/check"
-	"github.com/juanrgon/glass/internal/review"
 )
 
 const root = "../../"
@@ -95,25 +92,24 @@ func TestReadmeOutput(t *testing.T) {
 		var got string
 		switch cmd {
 		case "glass check testdata/readme/rules.glass":
-			reader := func(p string) (string, error) { return readFile(root + p) }
-			prog, err := check.Load(reader, "testdata/readme/rules.glass")
-			if err == nil {
-				err = check.Check(prog)
-				if errs, ok := err.(check.Errors); ok && len(errs) == 0 {
-					err = nil
-				}
-			}
-			if err == nil {
+			r := glass(t, root, "", nil, "check", "testdata/readme/rules.glass")
+			if r.code == 0 {
 				t.Fatal("rules.glass should not check")
 			}
-			got = errorText(err)
+			got = r.stderr
 		case "glass review main feature":
-			rep := review.Compare(
+			needGit(t)
+			dir := repo(t,
 				map[string]string{"shop.glass": read(t, "testdata/review/base/shop.glass")},
-				map[string]string{"shop.glass": read(t, "testdata/review/head/shop.glass")},
-			)
-			rep.Base, rep.Head = "main", "feature"
-			got = rep.String()
+				map[string]string{"shop.glass": read(t, "testdata/review/head/shop.glass")})
+			gitRun(t, dir, "branch", "-m", "main")
+			gitRun(t, dir, "checkout", "-qb", "feature")
+			gitRun(t, dir, "commit", "-qam", "feature")
+			r := glass(t, dir, "", nil, "review", "main", "feature")
+			if r.code != 0 {
+				t.Fatal(r.stderr)
+			}
+			got = r.stdout
 		default:
 			t.Errorf("README shows output for unknown command %q", cmd)
 			continue

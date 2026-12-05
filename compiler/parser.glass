@@ -1,0 +1,1320 @@
+// The parser turns tokens into a syntax tree.
+
+use ast.{Pos, SynError, StrPart, Comment, Effect, TypeExpr, TypeParam, Field, Variant, Param, Expr, EAt, ENum, EStr, EBool, EName, EList, EMap, Arg, ECall, EField, EIndex, EUnary, EBinary, EIf, MatchArm, EMatch, EBlock, ELambda, ETry, EWith, EWrap, Pattern, PBind, PLit, PVariant, PTuple, FieldPat, PRecord, Span, Stmt, SLet, SAssign, SReturn, SFor, SWhile, SExpect, SExpr, Decl, DUse, DName, DType, DEnum, Gives, DFn, DConst, DExample, File, no_type, no_expr}
+use lexer.{lex, Token, TokKind, kind_name, token_str, trim_right}
+
+type Parser {
+    file: Str
+    src: List[Str]
+    toks: List[Token]
+    i: Int
+    prev_end: Pos
+    next_id: Int
+}
+
+// parse_file parses a whole file. Ids for its nodes start at first_id;
+// the second result is the next free id.
+fn parse_file(name: Str, src: Str, first_id: Int) -> (File, Int) or SynError {
+    let lexed = try lex(name, src)
+    let (toks, comments) = lexed
+    var p = Parser(
+        file: name,
+        src: split(src, "\n"),
+        toks: toks,
+        i: 0,
+        prev_end: Pos(line: 0, col: 0),
+        next_id: first_id,
+    )
+    var decls: List[Decl] = []
+    while true {
+        skip_newlines(mut p)
+        if p_peek(p).kind == TokKind.EndOfFile {
+            break
+        }
+        let d = try decl(mut p)
+        push(mut decls, d)
+    }
+    ok((File(name: name, decls: decls, comments: comments), p.next_id))
+}
+
+// parse_expr_src parses a single expression, for tools.
+fn parse_expr_src(src: Str, first_id: Int) -> Expr or SynError {
+    let lexed = try lex("<expr>", src)
+    let (toks, comments) = lexed
+    var p = Parser(
+        file: "<expr>",
+        src: [src],
+        toks: toks,
+        i: 0,
+        prev_end: Pos(line: 0, col: 0),
+        next_id: first_id,
+    )
+    let e = try expr(mut p)
+    skip_newlines(mut p)
+    let _ = try expect_kind(mut p, TokKind.EndOfFile)
+    ok(e)
+}
+
+// ---- token helpers ----
+
+fn new_id(mut p: Parser) -> Int {
+    p.next_id = p.next_id + 1
+    p.next_id
+}
+
+fn p_peek(p: Parser) -> Token {
+    p.toks[p.i]
+}
+
+fn p_peek_at(p: Parser, n: Int) -> Token {
+    if p.i + n < len(p.toks) {
+        return p.toks[p.i + n]
+    }
+    p.toks[len(p.toks) - 1]
+}
+
+fn p_next(mut p: Parser) -> Token {
+    let t = p.toks[p.i]
+    if t.kind != TokKind.EndOfFile {
+        p.i = p.i + 1
+    }
+    if t.kind != TokKind.Newline {
+        p.prev_end = t.end_pos
+    }
+    t
+}
+
+// p_skip moves past one token.
+fn p_skip(mut p: Parser) {
+    let _ = p_next(mut p)
+}
+
+fn fail(p: Parser, pos: Pos, hint: Str, msg: Str) -> SynError {
+    SynError(file: p.file, pos: pos, msg: msg, hint: hint)
+}
+
+fn p_is(p: Parser, text: Str) -> Bool {
+    let t = p_peek(p)
+    (t.kind == TokKind.Punct or t.kind == TokKind.Keyword) and t.text == text
+}
+
+fn p_accept(mut p: Parser, text: Str) -> Bool {
+    if p_is(p, text) {
+        p_skip(mut p)
+        return true
+    }
+    false
+}
+
+fn p_expect(mut p: Parser, text: Str) -> Token or SynError {
+    if not p_is(p, text) {
+        let t = p_peek(p)
+        return err(fail(p, t.pos, "", "expected \"{text}\" but found {token_str(t)}"))
+    }
+    ok(p_next(mut p))
+}
+
+// want requires the next token to be text and moves past it.
+fn want(mut p: Parser, text: Str) -> () or SynError {
+    let _ = try p_expect(mut p, text)
+    ok()
+}
+
+fn expect_kind(mut p: Parser, k: TokKind) -> Token or SynError {
+    let t = p_peek(p)
+    if t.kind != k {
+        return err(fail(p, t.pos, "", "expected {kind_name(k)} but found {token_str(t)}"))
+    }
+    ok(p_next(mut p))
+}
+
+fn p_ident(mut p: Parser) -> Token or SynError {
+    let t = p_peek(p)
+    if t.kind == TokKind.Keyword {
+        return err(fail(
+            p,
+            t.pos,
+            "",
+            "\"{t.text}\" is a reserved word and cannot be used as a name",
+        ))
+    }
+    expect_kind(mut p, TokKind.Ident)
+}
+
+fn skip_newlines(mut p: Parser) {
+    while p_peek(p).kind == TokKind.Newline {
+        p_skip(mut p)
+    }
+}
+
+// end_stmt requires a statement to end at a newline or a closing brace.
+fn end_stmt(mut p: Parser) -> () or SynError {
+    let t = p_peek(p)
+    if t.kind == TokKind.Newline {
+        p_skip(mut p)
+        return ok()
+    }
+    if p_is(p, "\}") or t.kind == TokKind.EndOfFile {
+        return ok()
+    }
+    err(fail(
+        p,
+        t.pos,
+        "put each statement on its own line",
+        "expected a new line but found {token_str(t)}",
+    ))
+}
+
+// source is the source text between two positions on one or more lines.
+fn source(p: Parser, start: Pos, end_at: Pos) -> Str {
+    if start.line < 1 or end_at.line > len(p.src) {
+        return ""
+    }
+    if start.line == end_at.line {
+        let line = chars(p.src[start.line - 1])
+        let a = start.col - 1
+        let b = end_at.col - 1
+        if a < 0 or b > len(line) or a > b {
+            return ""
+        }
+        return join(slice(line, a, b), "")
+    }
+    let first = chars(p.src[start.line - 1])
+    var out = [join(slice(first, start.col - 1, len(first)), "")]
+    for l in start.line..end_at.line - 1 {
+        push(mut out, " " + trim_space(p.src[l]))
+    }
+    let last = chars(p.src[end_at.line - 1])
+    push(mut out, " " + trim_space(join(slice(last, 0, end_at.col - 1), "")))
+    join(out, "")
+}
+
+// trim_space removes spaces, tabs, newlines and carriage returns from both
+// ends, like Go's strings.TrimSpace for the text Glass reads.
+fn trim_space(s: Str) -> Str {
+    let cs = chars(s)
+    let blank = [" ", "\t", "\n", from_char_code(13), from_char_code(11), from_char_code(12)]
+    var lo = 0
+    var hi = len(cs)
+    while lo < hi and contains(blank, cs[lo]) {
+        lo = lo + 1
+    }
+    while hi > lo and contains(blank, cs[hi - 1]) {
+        hi = hi - 1
+    }
+    join(slice(cs, lo, hi), "")
+}
+
+fn starts_upper(s: Str) -> Bool {
+    let cs = chars(s)
+    len(cs) > 0 and is_upper(cs[0])
+}
+
+fn span(start: Pos, end_at: Pos) -> Span {
+    Span(start: start, end_pos: end_at)
+}
+
+// ---- declarations ----
+
+fn decl(mut p: Parser) -> Decl or SynError {
+    let t = p_peek(p)
+    if p_is(p, "use") {
+        return use_decl(mut p)
+    }
+    if p_is(p, "unit") {
+        let start = p_next(mut p).pos
+        let name = try p_ident(mut p)
+        let d = DName(span: span(start, p.prev_end), name: name.text)
+        try end_stmt(mut p)
+        return ok(Decl.UnitDecl(d))
+    }
+    if p_is(p, "type") {
+        return type_decl(mut p)
+    }
+    if p_is(p, "enum") {
+        return enum_decl(mut p)
+    }
+    if p_is(p, "fn") {
+        return fn_decl(mut p)
+    }
+    if p_is(p, "const") {
+        let start = p_next(mut p).pos
+        let name = try p_ident(mut p)
+        var ty = no_type()
+        if p_accept(mut p, ":") {
+            ty = Option.Some(try type_expr(mut p))
+        }
+        try want(mut p, "=")
+        let value = try expr(mut p)
+        let d = DConst(span: span(start, p.prev_end), name: name.text, ty: ty, value: value)
+        try end_stmt(mut p)
+        return ok(Decl.Const(d))
+    }
+    if p_is(p, "example") {
+        let start = p_next(mut p).pos
+        let name = try expect_kind(mut p, TokKind.StrTok)
+        let body = try block(mut p)
+        let d = DExample(span: span(start, p.prev_end), name: plain_string(name), body: body)
+        try end_stmt(mut p)
+        return ok(Decl.Example(d))
+    }
+    err(fail(
+        p,
+        t.pos,
+        "top-level code goes inside fn main() or an example block",
+        "expected fn, type, enum, const, unit, use or example but found {token_str(t)}",
+    ))
+}
+
+fn plain_string(t: Token) -> Str {
+    var out: List[Str] = []
+    for part in t.parts {
+        if part.is_expr {
+            push(mut out, "\{" + part.text + "\}")
+        } else {
+            push(mut out, part.text)
+        }
+    }
+    join(out, "")
+}
+
+fn use_decl(mut p: Parser) -> Decl or SynError {
+    let start = p_next(mut p).pos
+    let module = try p_ident(mut p)
+    try want(mut p, ".")
+    if p_is(p, "*") {
+        let star = p_next(mut p)
+        return err(fail(
+            p,
+            star.pos,
+            "list each name you need: use {module.text}.\{name1, name2\}",
+            "wildcard imports are not allowed, because a reader could not tell where names come from",
+        ))
+    }
+    var names: List[Str] = []
+    if p_peek(p).kind == TokKind.Ident {
+        push(mut names, p_next(mut p).text)
+    } else {
+        try want(mut p, "\{")
+        while not p_is(p, "\}") {
+            let n = try p_ident(mut p)
+            push(mut names, n.text)
+            if not p_accept(mut p, ",") {
+                break
+            }
+        }
+        try want(mut p, "\}")
+    }
+    let d = DUse(span: span(start, p.prev_end), module: module.text, names: names)
+    try end_stmt(mut p)
+    ok(Decl.Use(d))
+}
+
+fn type_decl(mut p: Parser) -> Decl or SynError {
+    let start = p_next(mut p).pos
+    let name = try p_ident(mut p)
+    if not starts_upper(name.text) {
+        return err(fail(p, name.pos, "", "type names start with a capital letter"))
+    }
+    let tps = try type_params(mut p)
+    try want(mut p, "\{")
+    skip_newlines(mut p)
+    var fields: List[Field] = []
+    while not p_is(p, "\}") {
+        let fname = try p_ident(mut p)
+        try want(mut p, ":")
+        let ty = try type_or(mut p)
+        push(mut fields, Field(name: fname.text, ty: ty, pos: fname.pos))
+        if not p_accept(mut p, ",") {
+            if p_peek(p).kind != TokKind.Newline {
+                break
+            }
+        }
+        skip_newlines(mut p)
+    }
+    try want(mut p, "\}")
+    let d = DType(span: span(start, p.prev_end), name: name.text, type_params: tps, fields: fields)
+    try end_stmt(mut p)
+    ok(Decl.Record(d))
+}
+
+fn enum_decl(mut p: Parser) -> Decl or SynError {
+    let start = p_next(mut p).pos
+    let name = try p_ident(mut p)
+    if not starts_upper(name.text) {
+        return err(fail(p, name.pos, "", "enum names start with a capital letter"))
+    }
+    let tps = try type_params(mut p)
+    try want(mut p, "\{")
+    skip_newlines(mut p)
+    var variants: List[Variant] = []
+    while not p_is(p, "\}") {
+        let vname = try p_ident(mut p)
+        if not starts_upper(vname.text) {
+            return err(fail(p, vname.pos, "", "variant names start with a capital letter"))
+        }
+        var payload: List[TypeExpr] = []
+        if p_accept(mut p, "(") {
+            while not p_is(p, ")") {
+                let t = try type_or(mut p)
+                push(mut payload, t)
+                if not p_accept(mut p, ",") {
+                    break
+                }
+            }
+            try want(mut p, ")")
+        }
+        push(mut variants, Variant(name: vname.text, payload: payload, pos: vname.pos))
+        if not p_accept(mut p, ",") {
+            if p_peek(p).kind != TokKind.Newline {
+                break
+            }
+        }
+        skip_newlines(mut p)
+    }
+    try want(mut p, "\}")
+    let d = DEnum(
+        span: span(start, p.prev_end),
+        name: name.text,
+        type_params: tps,
+        variants: variants,
+    )
+    try end_stmt(mut p)
+    ok(Decl.EnumDecl(d))
+}
+
+// type_params parses the optional type parameters of a generic
+// declaration: [T] or [K, V].
+fn type_params(mut p: Parser) -> List[TypeParam] or SynError {
+    var tps: List[TypeParam] = []
+    if not p_accept(mut p, "[") {
+        return ok(tps)
+    }
+    while not p_is(p, "]") {
+        let t = try p_ident(mut p)
+        if not starts_upper(t.text) {
+            return err(fail(
+                p,
+                t.pos,
+                "",
+                "type parameter names start with a capital letter, like T",
+            ))
+        }
+        push(mut tps, TypeParam(name: t.text, pos: t.pos))
+        if not p_accept(mut p, ",") {
+            break
+        }
+    }
+    let close = try p_expect(mut p, "]")
+    if len(tps) == 0 {
+        return err(fail(p, close.pos, "", "[] needs at least one type parameter, like [T]"))
+    }
+    ok(tps)
+}
+
+fn params(mut p: Parser) -> List[Param] or SynError {
+    try want(mut p, "(")
+    var ps: List[Param] = []
+    while not p_is(p, ")") {
+        let is_mut = p_accept(mut p, "mut")
+        let name = try p_ident(mut p)
+        try want(mut p, ":")
+        let ty = try type_or(mut p)
+        push(mut ps, Param(name: name.text, ty: ty, is_mut: is_mut, pos: name.pos))
+        if not p_accept(mut p, ",") {
+            break
+        }
+    }
+    try want(mut p, ")")
+    ok(ps)
+}
+
+fn fn_decl(mut p: Parser) -> Decl or SynError {
+    let start = p_next(mut p).pos
+    let name = try p_ident(mut p)
+    let tps = try type_params(mut p)
+    let ps = try params(mut p)
+    var ret = no_type()
+    var err_type = no_type()
+    if p_accept(mut p, "->") {
+        ret = Option.Some(try type_expr(mut p))
+        if p_accept(mut p, "or") {
+            err_type = Option.Some(try type_expr(mut p))
+        }
+    }
+    var effects: List[Effect] = []
+    var needs_list: List[Expr] = []
+    var gives_list: List[Gives] = []
+    while true {
+        skip_newlines(mut p)
+        if p_is(p, "uses") {
+            p_skip(mut p)
+            while true {
+                let e = try effect(mut p)
+                push(mut effects, e)
+                if not p_accept(mut p, ",") {
+                    break
+                }
+            }
+        } else if p_is(p, "needs") {
+            p_skip(mut p)
+            while true {
+                let e = try expr(mut p)
+                push(mut needs_list, e)
+                if not p_accept(mut p, ",") {
+                    break
+                }
+            }
+        } else if p_is(p, "gives") {
+            p_skip(mut p)
+            let g = try parse_gives(mut p)
+            push(mut gives_list, g)
+        } else {
+            break
+        }
+    }
+    if not p_is(p, "\{") {
+        let t = p_peek(p)
+        return err(fail(p, t.pos, "", "expected uses, needs, gives or \{ but found {token_str(t)}"))
+    }
+    let body = try block(mut p)
+    let d = DFn(
+        span: span(start, p.prev_end),
+        name: name.text,
+        type_params: tps,
+        params: ps,
+        ret: ret,
+        err_type: err_type,
+        effects: effects,
+        needs_list: needs_list,
+        gives_list: gives_list,
+        body: body,
+    )
+    try end_stmt(mut p)
+    ok(Decl.Func(d))
+}
+
+fn parse_gives(mut p: Parser) -> Gives or SynError {
+    // Try "pattern => cond" first, then fall back to a plain condition.
+    let save = p.i
+    let save_end = p.prev_end
+    let save_id = p.next_id
+    match pattern(mut p) {
+        ok(pat) => {
+            if p_accept(mut p, "=>") {
+                let cond = try expr(mut p)
+                return ok(Gives(pat: Option.Some(pat), cond: cond))
+            }
+        }
+        err(_) => {
+        }
+    }
+    p.i = save
+    p.prev_end = save_end
+    p.next_id = save_id
+    let cond = try expr(mut p)
+    let none: Option[Pattern] = Option.None
+    ok(Gives(pat: none, cond: cond))
+}
+
+// effect_roots are the first words of the known effects.
+const effect_roots = ["console", "clock", "random", "fs", "net", "db", "env", "proc"]
+
+// effect_list parses the effects after uses in a function type or an
+// anonymous function. A comma goes on to another effect only when one
+// follows, so a parameter list can continue after a function type:
+// f: Fn(Str) -> () uses console, n: Int.
+fn effect_list(mut p: Parser) -> List[Effect] or SynError {
+    var out = [try effect(mut p)]
+    while p_is(p, ",") and p_peek_at(p, 1).kind == TokKind.Ident and contains(
+        effect_roots,
+        p_peek_at(p, 1).text,
+    ) and p_peek_at(p, 2).text != ":" {
+        p_skip(mut p)
+        let e = try effect(mut p)
+        push(mut out, e)
+    }
+    ok(out)
+}
+
+fn effect(mut p: Parser) -> Effect or SynError {
+    let t = try p_ident(mut p)
+    var name = t.text
+    while p_is(p, ".") and p_peek_at(p, 1).kind == TokKind.Ident {
+        p_skip(mut p)
+        name = name + "." + p_next(mut p).text
+    }
+    var arg = ""
+    if p_accept(mut p, "(") {
+        if p_peek(p).kind == TokKind.StrTok {
+            arg = plain_string(p_next(mut p))
+        } else {
+            var out: List[Str] = []
+            while not p_is(p, ")") {
+                let tok = p_next(mut p)
+                if tok.kind == TokKind.EndOfFile or tok.kind == TokKind.Newline {
+                    return err(fail(p, tok.pos, "", "effect argument is never closed"))
+                }
+                push(mut out, tok.text + tok.unit_name)
+            }
+            arg = join(out, "")
+        }
+        try want(mut p, ")")
+    }
+    ok(Effect(name: name, arg: arg, pos: t.pos))
+}
+
+fn type_node(name: Str, args: List[TypeExpr], pos: Pos) -> TypeExpr {
+    let none: List[Effect] = []
+    TypeExpr(name: name, args: args, ret: no_type(), effects: none, pos: pos)
+}
+
+// type_or parses a type that may be a result: T or E.
+fn type_or(mut p: Parser) -> TypeExpr or SynError {
+    let t = try type_expr(mut p)
+    if p_accept(mut p, "or") {
+        let e = try type_expr(mut p)
+        return ok(type_node("or", [t, e], t.pos))
+    }
+    ok(t)
+}
+
+fn type_expr(mut p: Parser) -> TypeExpr or SynError {
+    let t = p_peek(p)
+    var args: List[TypeExpr] = []
+    if p_accept(mut p, "(") {
+        if p_accept(mut p, ")") {
+            return ok(type_node("()", args, t.pos))
+        }
+        while not p_is(p, ")") {
+            let a = try type_or(mut p)
+            push(mut args, a)
+            if not p_accept(mut p, ",") {
+                break
+            }
+        }
+        try want(mut p, ")")
+        if len(args) < 2 {
+            return err(fail(p, t.pos, "", "a tuple type needs at least two items, like (Int, Str)"))
+        }
+        return ok(type_node("tuple", args, t.pos))
+    }
+    let name = try p_ident(mut p)
+    if name.text == "Fn" {
+        try want(mut p, "(")
+        while not p_is(p, ")") {
+            let a = try type_or(mut p)
+            push(mut args, a)
+            if not p_accept(mut p, ",") {
+                break
+            }
+        }
+        try want(mut p, ")")
+        try want(mut p, "->")
+        let ret = try type_or(mut p)
+        // The effects of a function type sit on the same line, so the uses
+        // of a function that returns one stay on the lines below.
+        var effects: List[Effect] = []
+        if p_accept(mut p, "uses") {
+            effects = try effect_list(mut p)
+        }
+        return ok(TypeExpr(
+            name: name.text,
+            args: args,
+            ret: Option.Some(ret),
+            effects: effects,
+            pos: name.pos,
+        ))
+    }
+    if p_accept(mut p, "[") {
+        while not p_is(p, "]") {
+            let a = try type_or(mut p)
+            push(mut args, a)
+            if not p_accept(mut p, ",") {
+                break
+            }
+        }
+        try want(mut p, "]")
+    }
+    ok(type_node(name.text, args, name.pos))
+}
+
+// ---- statements ----
+
+fn block(mut p: Parser) -> EBlock or SynError {
+    let open = try p_expect(mut p, "\{")
+    let id = new_id(mut p)
+    var stmts: List[Stmt] = []
+    while true {
+        skip_newlines(mut p)
+        if p_is(p, "\}") {
+            break
+        }
+        if p_peek(p).kind == TokKind.EndOfFile {
+            return err(fail(p, open.pos, "", "this \{ is never closed"))
+        }
+        let s = try stmt(mut p)
+        push(mut stmts, s)
+    }
+    let close = try p_expect(mut p, "\}")
+    ok(EBlock(id: id, pos: open.pos, stmts: stmts, end_pos: close.pos))
+}
+
+fn stmt(mut p: Parser) -> Stmt or SynError {
+    let s = try stmt_body(mut p)
+    try end_stmt(mut p)
+    ok(s)
+}
+
+fn stmt_body(mut p: Parser) -> Stmt or SynError {
+    let t = p_peek(p)
+    let start = t.pos
+    if p_is(p, "let") or p_is(p, "var") {
+        let is_var = p_next(mut p).text == "var"
+        var name = ""
+        var pat: Option[PTuple] = Option.None
+        if p_is(p, "(") {
+            pat = Option.Some(try tuple_pat(mut p))
+        } else {
+            let id_tok = try p_ident(mut p)
+            name = id_tok.text
+        }
+        var ty = no_type()
+        if p_accept(mut p, ":") {
+            ty = Option.Some(try type_or(mut p))
+        }
+        try want(mut p, "=")
+        let value = try expr(mut p)
+        let id = new_id(mut p)
+        return ok(Stmt.Let(
+            SLet(
+                id: id,
+                span: span(start, p.prev_end),
+                name: name,
+                pat: pat,
+                is_var: is_var,
+                ty: ty,
+                value: value,
+            ),
+        ))
+    }
+    if p_is(p, "return") {
+        p_skip(mut p)
+        var value = no_expr()
+        if p_peek(p).kind != TokKind.Newline and not p_is(p, "\}") {
+            value = Option.Some(try expr(mut p))
+        }
+        return ok(Stmt.Return(SReturn(span: span(start, p.prev_end), value: value)))
+    }
+    if p_is(p, "break") {
+        p_skip(mut p)
+        return ok(Stmt.Break(span(start, p.prev_end)))
+    }
+    if p_is(p, "continue") {
+        p_skip(mut p)
+        return ok(Stmt.Continue(span(start, p.prev_end)))
+    }
+    if p_is(p, "for") {
+        p_skip(mut p)
+        var name = ""
+        var pat: Option[PTuple] = Option.None
+        if p_is(p, "(") {
+            pat = Option.Some(try tuple_pat(mut p))
+        } else {
+            let id_tok = try p_ident(mut p)
+            name = id_tok.text
+        }
+        try want(mut p, "in")
+        let iter = try expr(mut p)
+        let body = try block(mut p)
+        return ok(Stmt.For(
+            SFor(span: span(start, p.prev_end), name: name, pat: pat, iter: iter, body: body),
+        ))
+    }
+    if p_is(p, "while") {
+        p_skip(mut p)
+        let cond = try expr(mut p)
+        let body = try block(mut p)
+        return ok(Stmt.While(SWhile(span: span(start, p.prev_end), cond: cond, body: body)))
+    }
+    if p_is(p, "expect") {
+        p_skip(mut p)
+        let cstart = p_peek(p).pos
+        let cond = try expr(mut p)
+        let src = source(p, cstart, p.prev_end)
+        return ok(Stmt.Expect(SExpect(span: span(start, p.prev_end), cond: cond, src: src)))
+    }
+    let x = try expr(mut p)
+    if p_is(p, "=") {
+        let eq = p_next(mut p)
+        let assignable = match x {
+            Name(_) => true
+            Field(_) => true
+            Index(_) => true
+            _ because "only names, fields and elements can be assigned" => false
+        }
+        if not assignable {
+            return err(fail(
+                p,
+                eq.pos,
+                "",
+                "you can only assign to a variable, a field, or a list element",
+            ))
+        }
+        let value = try expr(mut p)
+        return ok(Stmt.Assign(SAssign(span: span(start, p.prev_end), target: x, value: value)))
+    }
+    ok(Stmt.ExprStmt(SExpr(span: span(start, p.prev_end), x: x)))
+}
+
+// ---- expressions ----
+
+fn expr(mut p: Parser) -> Expr or SynError {
+    or_expr(mut p)
+}
+
+fn binary(mut p: Parser, op: Str, x: Expr, y: Expr, pos: Pos) -> Expr {
+    let id = new_id(mut p)
+    Expr.Binary(EBinary(id: id, pos: pos, op: op, x: x, y: y))
+}
+
+fn or_expr(mut p: Parser) -> Expr or SynError {
+    var x = try and_expr(mut p)
+    while p_is(p, "or") {
+        let t = p_next(mut p)
+        let y = try and_expr(mut p)
+        x = binary(mut p, "or", x, y, t.pos)
+    }
+    ok(x)
+}
+
+fn and_expr(mut p: Parser) -> Expr or SynError {
+    var x = try not_expr(mut p)
+    while p_is(p, "and") {
+        let t = p_next(mut p)
+        let y = try not_expr(mut p)
+        x = binary(mut p, "and", x, y, t.pos)
+    }
+    ok(x)
+}
+
+fn unary(mut p: Parser, op: Str, x: Expr, pos: Pos) -> Expr {
+    let id = new_id(mut p)
+    Expr.Unary(EUnary(id: id, pos: pos, op: op, x: x))
+}
+
+fn not_expr(mut p: Parser) -> Expr or SynError {
+    if p_is(p, "not") {
+        let t = p_next(mut p)
+        let x = try not_expr(mut p)
+        return ok(unary(mut p, "not", x, t.pos))
+    }
+    cmp_expr(mut p)
+}
+
+const cmp_ops = ["==", "!=", "<", "<=", ">", ">="]
+
+fn is_cmp(t: Token) -> Bool {
+    t.kind == TokKind.Punct and contains(cmp_ops, t.text)
+}
+
+fn cmp_expr(mut p: Parser) -> Expr or SynError {
+    let x = try range_expr(mut p)
+    let t = p_peek(p)
+    if is_cmp(t) {
+        p_skip(mut p)
+        let y = try range_expr(mut p)
+        let b = binary(mut p, t.text, x, y, t.pos)
+        let n = p_peek(p)
+        if is_cmp(n) {
+            return err(fail(p, n.pos, "write a < b and b < c", "comparisons cannot be chained"))
+        }
+        return ok(b)
+    }
+    ok(x)
+}
+
+fn range_expr(mut p: Parser) -> Expr or SynError {
+    let x = try add_expr(mut p)
+    if p_is(p, "..") {
+        let t = p_next(mut p)
+        let y = try add_expr(mut p)
+        return ok(binary(mut p, "..", x, y, t.pos))
+    }
+    ok(x)
+}
+
+fn add_expr(mut p: Parser) -> Expr or SynError {
+    var x = try mul_expr(mut p)
+    while p_is(p, "+") or p_is(p, "-") {
+        let t = p_next(mut p)
+        let y = try mul_expr(mut p)
+        x = binary(mut p, t.text, x, y, t.pos)
+    }
+    ok(x)
+}
+
+fn mul_expr(mut p: Parser) -> Expr or SynError {
+    var x = try unary_expr(mut p)
+    while p_is(p, "*") or p_is(p, "/") or p_is(p, "%") {
+        let t = p_next(mut p)
+        let y = try unary_expr(mut p)
+        x = binary(mut p, t.text, x, y, t.pos)
+    }
+    ok(x)
+}
+
+fn unary_expr(mut p: Parser) -> Expr or SynError {
+    let t = p_peek(p)
+    if p_is(p, "-") {
+        p_skip(mut p)
+        let x = try unary_expr(mut p)
+        return ok(unary(mut p, "-", x, t.pos))
+    }
+    if p_is(p, "try") {
+        p_skip(mut p)
+        let x = try unary_expr(mut p)
+        var else_part = no_expr()
+        if p_is(p, "else") {
+            p_skip(mut p)
+            else_part = Option.Some(try postfix_expr(mut p))
+        }
+        let id = new_id(mut p)
+        return ok(Expr.Try(ETry(id: id, pos: t.pos, x: x, else_part: else_part)))
+    }
+    postfix_expr(mut p)
+}
+
+fn call_args(mut p: Parser) -> List[Arg] or SynError {
+    try want(mut p, "(")
+    var out: List[Arg] = []
+    while not p_is(p, ")") {
+        let is_mut = p_accept(mut p, "mut")
+        var name = ""
+        if p_peek(p).kind == TokKind.Ident and p_peek_at(p, 1).kind == TokKind.Punct and p_peek_at(
+            p,
+            1,
+        ).text == ":" {
+            name = p_next(mut p).text
+            p_skip(mut p)
+        }
+        let value = try expr(mut p)
+        push(mut out, Arg(name: name, is_mut: is_mut, value: value))
+        if not p_accept(mut p, ",") {
+            break
+        }
+    }
+    try want(mut p, ")")
+    ok(out)
+}
+
+fn postfix_expr(mut p: Parser) -> Expr or SynError {
+    var x = try primary(mut p)
+    while true {
+        let t = p_peek(p)
+        if p_is(p, "(") {
+            let a = try call_args(mut p)
+            let id = new_id(mut p)
+            x = Expr.Call(ECall(id: id, pos: t.pos, callee: x, args: a))
+        } else if p_is(p, ".") {
+            p_skip(mut p)
+            let name = try p_ident(mut p)
+            let id = new_id(mut p)
+            x = Expr.Field(EField(id: id, pos: name.pos, x: x, name: name.text))
+        } else if p_is(p, "[") {
+            p_skip(mut p)
+            let index = try expr(mut p)
+            let id = new_id(mut p)
+            x = Expr.Index(EIndex(id: id, pos: t.pos, x: x, index: index))
+            try want(mut p, "]")
+        } else if p_is(p, "with") {
+            p_skip(mut p)
+            let a = try call_args(mut p)
+            for arg in a {
+                if arg.name == "" {
+                    return err(fail(
+                        p,
+                        t.pos,
+                        "write x with (field: value)",
+                        "with needs named fields",
+                    ))
+                }
+            }
+            let id = new_id(mut p)
+            x = Expr.With(EWith(id: id, pos: t.pos, x: x, args: a))
+        } else {
+            return ok(x)
+        }
+    }
+    ok(x)
+}
+
+fn primary(mut p: Parser) -> Expr or SynError {
+    let t = p_peek(p)
+    match t.kind {
+        IntTok => {
+            p_skip(mut p)
+            return ok(Expr.IntLit(
+                ENum(id: new_id(mut p), pos: t.pos, text: t.text, unit_name: t.unit_name),
+            ))
+        }
+        DecTok => {
+            p_skip(mut p)
+            return ok(Expr.DecLit(
+                ENum(id: new_id(mut p), pos: t.pos, text: t.text, unit_name: t.unit_name),
+            ))
+        }
+        StrTok => {
+            p_skip(mut p)
+            return str_lit(mut p, t)
+        }
+        Ident => {
+            p_skip(mut p)
+            return ok(Expr.Name(EName(id: new_id(mut p), pos: t.pos, name: t.text)))
+        }
+        _ because "keywords and symbols are handled below" => {
+        }
+    }
+    if p_is(p, "true") or p_is(p, "false") {
+        p_skip(mut p)
+        return ok(Expr.BoolLit(EBool(id: new_id(mut p), pos: t.pos, value: t.text == "true")))
+    }
+    if p_is(p, "ok") or p_is(p, "err") {
+        p_skip(mut p)
+        try want(mut p, "(")
+        var x = Expr.UnitLit(EAt(id: 0, pos: t.pos))
+        if p_is(p, ")") {
+            x = Expr.UnitLit(EAt(id: new_id(mut p), pos: p_peek(p).pos))
+        } else {
+            x = try expr(mut p)
+        }
+        try want(mut p, ")")
+        let id = new_id(mut p)
+        if t.text == "ok" {
+            return ok(Expr.Ok(EWrap(id: id, pos: t.pos, x: x)))
+        }
+        return ok(Expr.Err(EWrap(id: id, pos: t.pos, x: x)))
+    }
+    if p_is(p, "(") {
+        p_skip(mut p)
+        if p_accept(mut p, ")") {
+            return ok(Expr.UnitLit(EAt(id: new_id(mut p), pos: t.pos)))
+        }
+        let x = try expr(mut p)
+        if p_accept(mut p, ",") {
+            var elems = [x]
+            while not p_is(p, ")") {
+                let e = try expr(mut p)
+                push(mut elems, e)
+                if not p_accept(mut p, ",") {
+                    break
+                }
+            }
+            try want(mut p, ")")
+            if len(elems) < 2 {
+                return err(fail(p, t.pos, "remove the comma", "a tuple needs at least two items"))
+            }
+            return ok(Expr.TupleLit(EList(id: new_id(mut p), pos: t.pos, elems: elems)))
+        }
+        try want(mut p, ")")
+        return ok(x)
+    }
+    if p_is(p, "[") {
+        p_skip(mut p)
+        let none: List[Expr] = []
+        if p_accept(mut p, ":") {
+            try want(mut p, "]")
+            return ok(Expr.MapLit(EMap(id: new_id(mut p), pos: t.pos, map_keys: none, vals: none)))
+        }
+        var elems: List[Expr] = []
+        var is_map = false
+        var map_keys: List[Expr] = []
+        var vals: List[Expr] = []
+        while not p_is(p, "]") {
+            let x = try expr(mut p)
+            if not is_map and len(elems) == 0 and p_is(p, ":") {
+                is_map = true
+            }
+            if is_map {
+                try want(mut p, ":")
+                push(mut map_keys, x)
+                let v = try expr(mut p)
+                push(mut vals, v)
+            } else {
+                push(mut elems, x)
+            }
+            if not p_accept(mut p, ",") {
+                break
+            }
+        }
+        try want(mut p, "]")
+        if is_map {
+            return ok(Expr.MapLit(
+                EMap(id: new_id(mut p), pos: t.pos, map_keys: map_keys, vals: vals),
+            ))
+        }
+        return ok(Expr.ListLit(EList(id: new_id(mut p), pos: t.pos, elems: elems)))
+    }
+    if p_is(p, "if") {
+        return if_expr(mut p)
+    }
+    if p_is(p, "match") {
+        return match_expr(mut p)
+    }
+    if p_is(p, "fn") {
+        p_skip(mut p)
+        let ps = try params(mut p)
+        var ret = no_type()
+        if p_accept(mut p, "->") {
+            ret = Option.Some(try type_or(mut p))
+        }
+        var effects: List[Effect] = []
+        if p_accept(mut p, "uses") {
+            effects = try effect_list(mut p)
+        }
+        let body = try block(mut p)
+        return ok(Expr.Lambda(
+            ELambda(
+                id: new_id(mut p),
+                pos: t.pos,
+                params: ps,
+                ret: ret,
+                effects: effects,
+                body: body,
+            ),
+        ))
+    }
+    if p_is(p, "\{") {
+        let b = try block(mut p)
+        return ok(Expr.Block(b))
+    }
+    err(fail(p, t.pos, "", "expected an expression but found {token_str(t)}"))
+}
+
+fn str_lit(mut p: Parser, t: Token) -> Expr or SynError {
+    let id = new_id(mut p)
+    var exprs: List[Expr] = []
+    for part in t.parts {
+        if part.is_expr {
+            let x = try interpolated(mut p, part)
+            push(mut exprs, x)
+        }
+    }
+    ok(Expr.StrLit(EStr(id: id, pos: t.pos, parts: t.parts, exprs: exprs)))
+}
+
+// shift moves a position inside an {expression} to where it sits in the
+// file.
+fn shift(at: Pos, part: StrPart) -> Pos {
+    Pos(line: part.pos.line, col: part.pos.col + at.col - 1)
+}
+
+fn interpolated(mut p: Parser, part: StrPart) -> Expr or SynError {
+    let lexed = match lex(p.file, part.text) {
+        ok(res) => res
+        err(e) => {
+            return err(e with (pos: shift(e.pos, part)))
+        }
+    }
+    let (raw, comments) = lexed
+    var toks: List[Token] = []
+    for tok in raw {
+        push(mut toks, tok with (pos: shift(tok.pos, part), end_pos: shift(tok.end_pos, part)))
+    }
+    var sub = Parser(
+        file: p.file,
+        src: p.src,
+        toks: toks,
+        i: 0,
+        prev_end: Pos(line: 0, col: 0),
+        next_id: p.next_id,
+    )
+    let x = try expr(mut sub)
+    p.next_id = sub.next_id
+    skip_newlines(mut sub)
+    if p_peek(sub).kind != TokKind.EndOfFile {
+        return err(fail(
+            p,
+            p_peek(sub).pos,
+            "",
+            "unexpected {token_str(p_peek(sub))} inside \{expression\}",
+        ))
+    }
+    ok(x)
+}
+
+fn if_expr(mut p: Parser) -> Expr or SynError {
+    let t = try p_expect(mut p, "if")
+    let cond = try expr(mut p)
+    let then_block = try block(mut p)
+    if p_peek(p).kind == TokKind.Newline and p_peek_at(p, 1).kind == TokKind.Keyword and p_peek_at(
+        p,
+        1,
+    ).text == "else" {
+        p_skip(mut p)
+    }
+    var else_part = no_expr()
+    if p_accept(mut p, "else") {
+        if p_is(p, "if") {
+            else_part = Option.Some(try if_expr(mut p))
+        } else {
+            let b = try block(mut p)
+            else_part = Option.Some(Expr.Block(b))
+        }
+    }
+    ok(Expr.If(
+        EIf(id: new_id(mut p), pos: t.pos, cond: cond, then_block: then_block, else_part: else_part),
+    ))
+}
+
+fn match_expr(mut p: Parser) -> Expr or SynError {
+    let t = try p_expect(mut p, "match")
+    let x = try expr(mut p)
+    try want(mut p, "\{")
+    skip_newlines(mut p)
+    var arms: List[MatchArm] = []
+    while not p_is(p, "\}") {
+        let arm_pos = p_peek(p).pos
+        let pat = try pattern(mut p)
+        var guard = no_expr()
+        if p_accept(mut p, "if") {
+            guard = Option.Some(try expr(mut p))
+        }
+        var reason = ""
+        if p_accept(mut p, "because") {
+            reason = plain_string(try expect_kind(mut p, TokKind.StrTok))
+        }
+        try want(mut p, "=>")
+        let body = try expr(mut p)
+        push(mut arms, MatchArm(pat: pat, guard: guard, reason: reason, body: body, pos: arm_pos))
+        if not p_accept(mut p, ",") {
+            if p_peek(p).kind != TokKind.Newline and not p_is(p, "\}") {
+                return err(fail(
+                    p,
+                    p_peek(p).pos,
+                    "",
+                    "expected a new line or , after a match arm but found {token_str(p_peek(p))}",
+                ))
+            }
+        }
+        skip_newlines(mut p)
+    }
+    let close = try p_expect(mut p, "\}")
+    ok(Expr.Match(EMatch(id: new_id(mut p), pos: t.pos, x: x, arms: arms, end_pos: close.pos)))
+}
+
+fn lit_pat(lit: Expr, pos: Pos) -> Pattern {
+    Pattern.Lit(PLit(pos: pos, lit: lit))
+}
+
+fn pattern(mut p: Parser) -> Pattern or SynError {
+    let t = p_peek(p)
+    let none: List[Pattern] = []
+    match t.kind {
+        IntTok => {
+            let lit = try primary(mut p)
+            return ok(lit_pat(lit, t.pos))
+        }
+        DecTok => {
+            let lit = try primary(mut p)
+            return ok(lit_pat(lit, t.pos))
+        }
+        StrTok => {
+            let lit = try primary(mut p)
+            return ok(lit_pat(lit, t.pos))
+        }
+        Ident => {
+            p_skip(mut p)
+            if t.text == "_" {
+                return ok(Pattern.Wild(t.pos))
+            }
+            if not starts_upper(t.text) {
+                return ok(Pattern.Bind(PBind(pos: t.pos, name: t.text)))
+            }
+            if p_is(p, "(") and p_peek_at(p, 1).kind == TokKind.Ident and p_peek_at(p, 2).text == ":" {
+                p_skip(mut p)
+                var fields: List[FieldPat] = []
+                while not p_is(p, ")") {
+                    let f = try p_ident(mut p)
+                    try want(mut p, ":")
+                    let fp = try pattern(mut p)
+                    push(mut fields, FieldPat(name: f.text, pat: fp, pos: f.pos))
+                    if not p_accept(mut p, ",") {
+                        break
+                    }
+                }
+                try want(mut p, ")")
+                return ok(Pattern.Record(PRecord(pos: t.pos, name: t.text, fields: fields)))
+            }
+            var qual = ""
+            var name = t.text
+            if p_is(p, ".") {
+                p_skip(mut p)
+                qual = t.text
+                let id_tok = try p_ident(mut p)
+                name = id_tok.text
+            }
+            var pats: List[Pattern] = []
+            if p_accept(mut p, "(") {
+                while not p_is(p, ")") {
+                    let a = try pattern(mut p)
+                    push(mut pats, a)
+                    if not p_accept(mut p, ",") {
+                        break
+                    }
+                }
+                try want(mut p, ")")
+            }
+            return ok(Pattern.Variant(PVariant(pos: t.pos, qual: qual, name: name, args: pats)))
+        }
+        _ because "keywords and symbols are handled below" => {
+        }
+    }
+    if p_is(p, "-") {
+        p_skip(mut p)
+        let n = p_peek(p)
+        if n.kind != TokKind.IntTok and n.kind != TokKind.DecTok {
+            return err(fail(p, n.pos, "", "expected a number after -"))
+        }
+        let num = try primary(mut p)
+        let u = unary(mut p, "-", num, t.pos)
+        return ok(lit_pat(u, t.pos))
+    }
+    if p_is(p, "true") or p_is(p, "false") {
+        let lit = try primary(mut p)
+        return ok(lit_pat(lit, t.pos))
+    }
+    if p_is(p, "ok") or p_is(p, "err") {
+        p_skip(mut p)
+        try want(mut p, "(")
+        var pats: List[Pattern] = []
+        if not p_is(p, ")") {
+            pats = [try pattern(mut p)]
+        }
+        try want(mut p, ")")
+        return ok(Pattern.Variant(PVariant(pos: t.pos, qual: "", name: t.text, args: pats)))
+    }
+    if p_is(p, "(") {
+        let tp = try tuple_pat(mut p)
+        return ok(Pattern.Tuple(tp))
+    }
+    err(fail(p, t.pos, "", "expected a pattern but found {token_str(t)}"))
+}
+
+// tuple_pat parses (a, b), a pattern that takes a tuple apart.
+fn tuple_pat(mut p: Parser) -> PTuple or SynError {
+    let open = try p_expect(mut p, "(")
+    var elems: List[Pattern] = []
+    while not p_is(p, ")") {
+        let e = try pattern(mut p)
+        push(mut elems, e)
+        if not p_accept(mut p, ",") {
+            break
+        }
+    }
+    try want(mut p, ")")
+    if len(elems) < 2 {
+        return err(fail(p, open.pos, "", "a tuple pattern needs at least two items, like (a, b)"))
+    }
+    ok(PTuple(pos: open.pos, elems: elems))
+}

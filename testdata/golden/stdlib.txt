@@ -1,0 +1,25 @@
+$ glass test testdata/cases/stdlib.glass
+--- stdout
+PASS  testdata/cases/stdlib.glass: questions about a list
+PASS  testdata/cases/stdlib.glass: find and index_of give an Option
+PASS  testdata/cases/stdlib.glass: slices
+PASS  testdata/cases/stdlib.glass: changing a list in place
+PASS  testdata/cases/stdlib.glass: pop and remove_at hand back values, not links
+PASS  testdata/cases/stdlib.glass: building lists
+PASS  testdata/cases/stdlib.glass: built lists are values
+PASS  testdata/cases/stdlib.glass: options
+PASS  testdata/cases/stdlib.glass: text
+PASS  testdata/cases/stdlib.glass: numbers
+FAIL  testdata/cases/stdlib.glass: a slice past the end stops the example
+      testdata/cases/stdlib.glass:147:17: slice 1..5 is out of range for a list of length 2
+FAIL  testdata/cases/stdlib.glass: replace needs something to look for
+      testdata/cases/stdlib.glass:151:19: replace needs text to look for, but old is empty
+PASS  testdata/cases/stdlib.glass: a bare Option.None still works
+PASS  testdata/cases/stdlib.glass: an empty [] takes its type from where it goes
+PASS  testdata/cases/stdlib.glass: find and flatten hand back values, not links
+
+13 passed, 2 failed
+--- exit code 1
+
+$ glass run testdata/cases/stdlib.glass --name Ada
+--- exit code 0

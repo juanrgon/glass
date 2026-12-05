@@ -1,0 +1,16 @@
+// A long {expression} inside a string must stay on one line, since a
+// string cannot hold a line break.
+
+fn describe(name: Str, items: List[Str]) -> Str {
+    let sep = ", "
+    "the order for {name} holds these items, which were all picked by hand today: {join(items, sep)}"
+}
+
+fn show(label: Str, text: Str) -> Str {
+    label + text
+}
+
+fn main() {
+    let text_of_the_order = "none"
+    print(show("order", "the order for this customer holds these items, picked by hand: {describe(text_of_the_order, [])}"))
+}

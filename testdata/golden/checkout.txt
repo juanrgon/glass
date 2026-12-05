@@ -1,0 +1,16 @@
+$ glass test examples/checkout.glass
+--- stdout
+PASS  examples/checkout.glass: subtotal adds every item
+PASS  examples/checkout.glass: tax is exact, with no float rounding
+PASS  examples/checkout.glass: an empty order cannot be charged
+PASS  examples/checkout.glass: charging marks the order paid
+
+4 passed, 0 failed
+--- exit code 0
+
+$ glass run examples/checkout.glass --name Ada
+--- stdout
+subtotal: 12.25usd
+tax: 1.010625usd
+order A-100 is paid
+--- exit code 0

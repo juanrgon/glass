@@ -1,0 +1,13 @@
+$ glass test testdata/cases/contract_failure.glass
+--- stdout
+
+0 passed, 0 failed
+--- exit code 0
+
+$ glass run testdata/cases/contract_failure.glass --name Ada
+--- stderr
+testdata/cases/contract_failure.glass:2:18: pct was called with a broken needs condition: n >= 0 and n <= 100
+    n is 120
+    at pct, called from show at testdata/cases/contract_failure.glass:8:10
+    at show, called from main at testdata/cases/contract_failure.glass:14:15
+--- exit code 1

@@ -126,8 +126,9 @@ Here is the full list.
 **What code can reach**
 
 - Every function lists its effects with `uses`: `console`, `clock`,
-  `random`, `fs.read`, `fs.write`, `net`, `db.read`, `db.write`, `env`.
-  Most can be narrowed, like `net(api.stripe.com)` or `fs.read(data/)`.
+  `random`, `fs.read`, `fs.write`, `net`, `db.read`, `db.write`, `env`,
+  `proc`. Most can be narrowed, like `net(api.stripe.com)`,
+  `fs.read(data/)` or `proc(go)`.
 - `main` takes the program's arguments as a parameter,
   `fn main(args: List[Str])`, so reading them shows in its signature.
 - The list must be exact. A missing effect is an error, and so is an
@@ -192,7 +193,8 @@ Here is the full list.
   fails, the error shows the values involved.
 - `example` blocks run as tests in a sandbox: network and files return
   errors, the clock reads 0, random numbers are the same every run, the
-  database starts empty, and no environment variables are set.
+  database starts empty, no environment variables are set, and other
+  programs can't be run.
 
 **How code looks**
 
@@ -241,6 +243,26 @@ echo "the cat and the hat" | glass run examples/wordcount.glass
 - [examples](examples) has complete programs.
 - [testdata/errors](testdata/errors) shows every rule with the error it
   gives.
+- [compiler](compiler) is the Glass compiler. It is written in Glass.
+
+## Working on the compiler
+
+The compiler in [compiler](compiler) is a Glass program, and
+`compiler/glass.glass` is its entry file. [cmd/glass/main.go](cmd/glass/main.go)
+is the same compiler compiled to Go. It is committed so that `go install`
+works without Glass, and you should not edit it by hand.
+
+After changing `compiler/*.glass` or the Go runtime in
+[internal/compile/rt](internal/compile/rt), regenerate the Go files and
+run the tests:
+
+```bash
+scripts/seed.sh
+go test ./...
+```
+
+`scripts/seed.sh` builds the compiler with itself until the Go it writes
+stops changing. CI checks that the committed files match.
 
 ## Status
 
@@ -250,7 +272,8 @@ changes. Things that do not exist yet:
 - Modules outside the entry file's folder, and packages.
 - A real database. `db_get` and `db_put` keep data in memory while the
   program runs.
-- A compiler of its own. Glass needs Go installed to build programs.
+- Native code generation. Glass compiles to Go, so it needs Go installed
+  to build programs.
 - Editor support and syntax highlighting.
 - Proof of contracts. `needs` and `gives` are checked at runtime, not
   proven ahead of time.

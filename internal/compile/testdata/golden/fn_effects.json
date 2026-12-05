@@ -1,8 +1,0 @@
-{
-  "examples": [],
-  "main": {
-    "stdout": "A\nB\n<c>\nOPS: UP\n18\nmaking > \n> ready\nE\nF\nLIST\n",
-    "stderr": "testdata/cases/fn_effects.glass:50:81: anonymous fn tried to use fs.read(secret/key.txt), which its signature does not allow\n    its signature allows: fs.read(config/)\n    at anonymous fn, called from read_config at testdata/cases/fn_effects.glass:51:15\n    at read_config, called from main at testdata/cases/fn_effects.glass:73:22\n",
-    "exit_code": 1
-  }
-}

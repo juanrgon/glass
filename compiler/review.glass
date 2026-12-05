@@ -1,0 +1,1466 @@
+// glass review: explains what changed between two versions of a Glass
+// program, ordered by how much attention each change needs.
+
+use ast.{Pos, Expr, EBlock, Stmt, Pattern, Decl, DFn, DExample, DConst, Param, PTuple, File, effect_str, error_text}
+use parser.{parse_file}
+use program.{load_program_from}
+use checker.{check_program}
+use format.{format_normalized, format_decl, format_decl_renamed, format_body, format_expr, format_type, format_signature, new_printer, no_renames, output, pattern}
+use paths.{path_dir, path_join}
+use text.{go_quote}
+use build.{run_examples, ExampleResult}
+
+// Item is one line in a report, with optional detail lines under it.
+type Item {
+    place: Str
+    text: Str
+    detail: List[Str]
+}
+
+// Report is the result of comparing two versions.
+type Report {
+    problems: List[Item]
+    reach: List[Item]
+    signatures: List[Item]
+    types: List[Item]
+    examples: List[Item]
+    behavior: List[Item]
+    safe: List[Item]
+}
+
+fn item(place: Str, text: Str, detail: List[Str]) -> Item {
+    Item(place: place, text: text, detail: detail)
+}
+
+fn plural(n: Int) -> Str {
+    if n == 1 {
+        return ""
+    }
+    "s"
+}
+
+// byte_len is the length of s in UTF-8 bytes.
+fn byte_len(s: Str) -> Int {
+    var n = 0
+    for c in chars(s) {
+        let code = char_code(c)
+        if code < 128 {
+            n = n + 1
+        } else if code < 2048 {
+            n = n + 2
+        } else if code < 65_536 {
+            n = n + 3
+        } else {
+            n = n + 4
+        }
+    }
+    n
+}
+
+fn section(title: Str, note: Str, items: List[Item]) -> Str {
+    if len(items) == 0 {
+        return ""
+    }
+    var out = "\n" + title
+    if note != "" {
+        out = out + "  (" + note + ")"
+    }
+    out = out + "\n"
+    var width = 0
+    for it in items {
+        width = max(width, byte_len(it.place))
+    }
+    for it in items {
+        if it.place != "" {
+            out = out + "  " + pad_right(it.place, width) + "  " + it.text + "\n"
+        } else {
+            out = out + "  " + it.text + "\n"
+        }
+        for d in it.detail {
+            out = out + "      " + d + "\n"
+        }
+    }
+    out
+}
+
+fn count_part(mut parts: List[Str], n: Int, word: Str) {
+    if n > 0 {
+        push(mut parts, "{n} {word}{plural(n)}")
+    }
+}
+
+// report_text is the report as glass review prints it.
+fn report_text(r: Report, base: Str, head: Str) -> Str {
+    var out = "glass review {base}..{head}\n"
+    let total = len(r.problems) + len(r.reach) + len(r.signatures) + len(r.types) + len(r.examples) + len(
+        r.behavior,
+    ) + len(r.safe)
+    if total == 0 {
+        return out + "\nNo changes to .glass files.\n"
+    }
+    out = out + section("PROBLEMS", "the new version does not check", r.problems)
+    out = out + section("⚠ REACH", "what the code is allowed to touch", r.reach)
+    out = out + section("SIGNATURES", "callers may need to change", r.signatures)
+    out = out + section("TYPES", "", r.types)
+    out = out + section("EXAMPLES", "", r.examples)
+    out = out + section("BEHAVIOR", "read these closely", r.behavior)
+    out = out + section("SAFE", "no change in behavior", r.safe)
+    var parts: List[Str] = []
+    count_part(mut parts, len(r.problems), "problem")
+    count_part(mut parts, len(r.reach), "reach change")
+    count_part(mut parts, len(r.signatures), "signature change")
+    count_part(mut parts, len(r.types), "type change")
+    count_part(mut parts, len(r.examples), "example change")
+    count_part(mut parts, len(r.behavior), "behavior change")
+    count_part(mut parts, len(r.safe), "safe change")
+    out + "\nSummary: " + join(parts, ", ") + "\n"
+}
+
+// ---- reading the two versions from git ----
+
+fn git(dir: Str, args: List[Str]) -> Str or Str
+    uses proc(git)
+{
+    var full = ["-C", dir]
+    for a in args {
+        push(mut full, a)
+    }
+    let res = exec("git", full, [:])
+    let out = match res {
+        ok(o) => o
+        err(e) => {
+            let msg = match e {
+                NotFound(_) => "exec: \"git\": executable file not found in $PATH"
+                Denied(m) => m
+                Failed(m) => m
+            }
+            return err(msg)
+        }
+    }
+    if out.code != 0 {
+        return err("git " + join(args, " ") + ": " + trim(out.stderr))
+    }
+    ok(out.stdout)
+}
+
+fn files_at(top: Str, rev: Str) -> Map[Str, Str] or Str
+    uses proc(git)
+{
+    let list = try git(top, ["ls-tree", "-r", "--name-only", rev])
+    var files: Map[Str, Str] = [:]
+    for p in split(trim(list), "\n") {
+        if not p.ends_with(".glass") {
+            continue
+        }
+        let src = try git(top, ["show", rev + ":" + p])
+        files[p] = src
+    }
+    ok(files)
+}
+
+fn working_files(top: Str) -> Map[Str, Str] or Str
+    uses proc(git), fs.read
+{
+    let list = try git(top, ["ls-files", "--cached", "--others", "--exclude-standard"])
+    var files: Map[Str, Str] = [:]
+    for p in split(trim(list), "\n") {
+        if not p.ends_with(".glass") {
+            continue
+        }
+        match read_file(path_join(top, p)) {
+            ok(src) => {
+                files[p] = src
+            }
+            err(_) => ()
+        }
+    }
+    ok(files)
+}
+
+// review_git compares two revisions of the repository in dir and gives
+// the report. An empty head means the working tree.
+fn review_git(dir: Str, base: Str, head: Str) -> Str or Str
+    uses proc, env, fs.read, fs.write
+{
+    let top = match git(dir, ["rev-parse", "--show-toplevel"]) {
+        ok(t) => trim(t)
+        err(msg) => {
+            return err("not a git repository: " + trim(msg))
+        }
+    }
+    let old = try files_at(top, base)
+    var head_name = head
+    var cur: Map[Str, Str] = [:]
+    if head == "" {
+        head_name = "working tree"
+        cur = try working_files(top)
+    } else {
+        cur = try files_at(top, head)
+    }
+    ok(report_text(compare(old, cur), base, head_name))
+}
+
+// ---- one side of the comparison ----
+
+type FnAt {
+    path: Str
+    decl: DFn
+}
+
+type ExampleAt {
+    path: Str
+    decl: DExample
+    result: Option[ExampleResult]
+}
+
+type Version {
+    files: Map[Str, Str]
+    parsed: Map[Str, File]
+    fns: Map[Str, FnAt]
+    examples: Map[Str, ExampleAt]
+}
+
+fn sorted_keys(m: Map[Str, Str]) -> List[Str] {
+    var ks = keys(m)
+    sort(mut ks)
+    ks
+}
+
+fn load_version(files: Map[Str, Str], mut rep: Report, report_problems: Bool) -> Version
+    uses proc, env, fs.read, fs.write
+{
+    var v = Version(files: files, parsed: [:], fns: [:], examples: [:])
+    for p in sorted_keys(files) {
+        let src = get_or(get(files, p), "")
+        match parse_file(p, src, 0) {
+            ok(res) => {
+                let (f, _) = res
+                v.parsed[p] = f
+                for d in f.decls {
+                    match d {
+                        Func(fd) => {
+                            v.fns[p + ":" + fd.name] = FnAt(path: p, decl: fd)
+                        }
+                        Example(ex) => {
+                            v.examples[p + ":" + ex.name] = ExampleAt(
+                                path: p,
+                                decl: ex,
+                                result: Option.None,
+                            )
+                        }
+                        _ because "only functions and examples are compared one by one" => ()
+                    }
+                }
+            }
+            err(e) => {
+                if report_problems {
+                    push(mut rep.problems, item("", error_text(e), []))
+                }
+            }
+        }
+    }
+    var parsed_paths = keys(v.parsed)
+    sort(mut parsed_paths)
+    for p in parsed_paths {
+        let prog = match load_program_from(files, p) {
+            ok(pr) => pr
+            err(_) => {
+                continue
+            }
+        }
+        let c = check_program(prog)
+        if len(c.errs) > 0 {
+            if report_problems {
+                for e in c.errs {
+                    if e.file == p {
+                        push(mut rep.problems, item("", error_text(e), []))
+                    }
+                }
+            }
+            continue
+        }
+        let ex = run_examples(c, p)
+        if ex.problem != "" and report_problems {
+            push(mut rep.problems, item("", ex.problem, []))
+        }
+        for r in ex.results {
+            let k = p + ":" + r.name
+            match get(v.examples, k) {
+                Some(at) => {
+                    v.examples[k] = at with (result: Option.Some(r))
+                }
+                None => ()
+            }
+        }
+    }
+    v
+}
+
+// compare compares two sets of files, keyed by path.
+fn compare(old_files: Map[Str, Str], new_files: Map[Str, Str]) -> Report
+    uses proc, env, fs.read, fs.write
+{
+    var rep = Report(
+        problems: [],
+        reach: [],
+        signatures: [],
+        types: [],
+        examples: [],
+        behavior: [],
+        safe: [],
+    )
+    let old = load_version(old_files, mut rep, false)
+    let cur = load_version(new_files, mut rep, true)
+    let renames = find_renames(old, cur)
+    compare_fns(mut rep, old, cur, renames)
+    compare_types(mut rep, old, cur)
+    compare_consts(mut rep, old, cur)
+    compare_examples(mut rep, old, cur, renames)
+    rep.signatures = sort_items(rep.signatures)
+    rep.types = sort_items(rep.types)
+    rep.examples = sort_items(rep.examples)
+    rep.behavior = sort_items(rep.behavior)
+    rep.safe = sort_items(rep.safe)
+    rep
+}
+
+fn place_of(path: Str, line: Int) -> Str {
+    "{path}:{line}"
+}
+
+fn fn_place(f: FnAt) -> Str {
+    place_of(f.path, f.decl.span.start.line)
+}
+
+fn fn_keys(m: Map[Str, FnAt]) -> List[Str] {
+    var ks = keys(m)
+    sort(mut ks)
+    ks
+}
+
+fn effect_names(d: DFn) -> List[Str] {
+    var out: List[Str] = []
+    for e in d.effects {
+        push(mut out, effect_str(e))
+    }
+    out
+}
+
+// ---- walking code ----
+
+// Walk collects what review needs to know about a piece of code, in the
+// order a walk from top to bottom meets it.
+type Walk {
+    names: List[Str]
+    calls: List[Str]
+    method_calls: List[Str]
+    defs: List[(Str, Pos)]
+    arm_variants: List[Str]
+    expects: List[Str]
+}
+
+fn new_walk() -> Walk {
+    Walk(names: [], calls: [], method_calls: [], defs: [], arm_variants: [], expects: [])
+}
+
+fn add_pat(mut w: Walk, p: Pattern) {
+    match p {
+        Bind(b) => push(mut w.defs, (b.name, b.pos))
+        Variant(v) => {
+            for a in v.args {
+                add_pat(mut w, a)
+            }
+        }
+        Tuple(t) => {
+            for a in t.elems {
+                add_pat(mut w, a)
+            }
+        }
+        Record(r) => {
+            for f in r.fields {
+                add_pat(mut w, f.pat)
+            }
+        }
+        _ because "wildcards and literals bind no names" => ()
+    }
+}
+
+fn add_tuple(mut w: Walk, t: PTuple) {
+    add_pat(mut w, Pattern.Tuple(t))
+}
+
+fn walk_pat(mut w: Walk, p: Pattern) {
+    match p {
+        Lit(l) => walk_expr(mut w, l.lit)
+        Variant(v) => {
+            for a in v.args {
+                walk_pat(mut w, a)
+            }
+        }
+        Tuple(t) => {
+            for a in t.elems {
+                walk_pat(mut w, a)
+            }
+        }
+        Record(r) => {
+            for f in r.fields {
+                walk_pat(mut w, f.pat)
+            }
+        }
+        _ because "names and wildcards hold no expressions" => ()
+    }
+}
+
+fn walk_block(mut w: Walk, b: EBlock) {
+    for s in b.stmts {
+        walk_stmt(mut w, s)
+    }
+}
+
+fn walk_stmt(mut w: Walk, s: Stmt) {
+    match s {
+        Let(l) => {
+            match l.pat {
+                Some(t) => add_tuple(mut w, t)
+                None => push(mut w.defs, (l.name, l.span.start))
+            }
+            walk_expr(mut w, l.value)
+        }
+        Assign(a) => {
+            walk_expr(mut w, a.target)
+            walk_expr(mut w, a.value)
+        }
+        Return(r) => match r.value {
+            Some(x) => walk_expr(mut w, x)
+            None => ()
+        }
+        For(f) => {
+            match f.pat {
+                Some(t) => add_tuple(mut w, t)
+                None => push(mut w.defs, (f.name, f.span.start))
+            }
+            walk_expr(mut w, f.iter)
+            walk_block(mut w, f.body)
+        }
+        While(wh) => {
+            walk_expr(mut w, wh.cond)
+            walk_block(mut w, wh.body)
+        }
+        Expect(e) => {
+            push(mut w.expects, "expect " + format_expr(e.cond))
+            walk_expr(mut w, e.cond)
+        }
+        ExprStmt(x) => walk_expr(mut w, x.x)
+        _ because "break and continue hold no expressions" => ()
+    }
+}
+
+fn walk_exprs(mut w: Walk, xs: List[Expr]) {
+    for x in xs {
+        walk_expr(mut w, x)
+    }
+}
+
+fn walk_expr(mut w: Walk, e: Expr) {
+    match e {
+        Name(n) => push(mut w.names, n.name)
+        StrLit(s) => walk_exprs(mut w, s.exprs)
+        ListLit(l) => walk_exprs(mut w, l.elems)
+        TupleLit(l) => walk_exprs(mut w, l.elems)
+        MapLit(m) => {
+            for i in 0..len(m.map_keys) {
+                walk_expr(mut w, m.map_keys[i])
+                walk_expr(mut w, m.vals[i])
+            }
+        }
+        Call(c) => {
+            match c.callee {
+                Name(n) => push(mut w.calls, n.name)
+                Field(fe) => {
+                    push(mut w.calls, fe.name)
+                    push(mut w.method_calls, fe.name)
+                }
+                _ because "other callees name no function" => ()
+            }
+            walk_expr(mut w, c.callee)
+            for a in c.args {
+                walk_expr(mut w, a.value)
+            }
+        }
+        Field(fe) => walk_expr(mut w, fe.x)
+        Index(ix) => {
+            walk_expr(mut w, ix.x)
+            walk_expr(mut w, ix.index)
+        }
+        Unary(u) => walk_expr(mut w, u.x)
+        Binary(b) => {
+            walk_expr(mut w, b.x)
+            walk_expr(mut w, b.y)
+        }
+        If(i) => {
+            walk_expr(mut w, i.cond)
+            walk_block(mut w, i.then_block)
+            match i.else_part {
+                Some(x) => walk_expr(mut w, x)
+                None => ()
+            }
+        }
+        Match(m) => {
+            for a in m.arms {
+                add_pat(mut w, a.pat)
+                match a.pat {
+                    Variant(v) => push(mut w.arm_variants, v.name)
+                    _ because "only variant patterns name a variant" => ()
+                }
+            }
+            walk_expr(mut w, m.x)
+            for a in m.arms {
+                walk_pat(mut w, a.pat)
+                match a.guard {
+                    Some(g) => walk_expr(mut w, g)
+                    None => ()
+                }
+                walk_expr(mut w, a.body)
+            }
+        }
+        Block(b) => walk_block(mut w, b)
+        Lambda(l) => {
+            for p in l.params {
+                push(mut w.defs, (p.name, p.pos))
+            }
+            walk_block(mut w, l.body)
+        }
+        Try(t) => {
+            walk_expr(mut w, t.x)
+            match t.else_part {
+                Some(x) => walk_expr(mut w, x)
+                None => ()
+            }
+        }
+        With(wi) => {
+            walk_expr(mut w, wi.x)
+            for a in wi.args {
+                walk_expr(mut w, a.value)
+            }
+        }
+        Ok(o) => walk_expr(mut w, o.x)
+        Err(o) => walk_expr(mut w, o.x)
+        _ because "literals hold no other expressions" => ()
+    }
+}
+
+fn walk_body(b: EBlock) -> Walk {
+    var w = new_walk()
+    walk_block(mut w, b)
+    w
+}
+
+// ---- normalizing ----
+
+fn pos_key(p: Pos) -> Int {
+    p.line * 1_000_000 + p.col
+}
+
+// local_defs lists every local name a function defines, in source order:
+// parameters, let and var, for, lambda parameters and pattern names.
+fn local_defs(params: List[Param], pats: List[Pattern], body: EBlock) -> List[Str] {
+    var w = new_walk()
+    for p in params {
+        push(mut w.defs, (p.name, p.pos))
+    }
+    for g in pats {
+        add_pat(mut w, g)
+    }
+    walk_block(mut w, body)
+    var defs = w.defs
+    sort_by(mut defs, fn(d: (Str, Pos)) -> Int {
+        let (_, p) = d
+        pos_key(p)
+    })
+    var out: List[Str] = []
+    for d in defs {
+        let (name, _) = d
+        push(mut out, name)
+    }
+    out
+}
+
+fn gives_pats(d: DFn) -> List[Pattern] {
+    var out: List[Pattern] = []
+    for g in d.gives_list {
+        match g.pat {
+            Some(p) => push(mut out, p)
+            None => ()
+        }
+    }
+    out
+}
+
+fn fn_names(d: DFn) -> List[Str] {
+    local_defs(d.params, gives_pats(d), d.body)
+}
+
+fn rename_map(defs: List[Str], fn_renames: Map[Str, Str]) -> Map[Str, Str] {
+    var ren: Map[Str, Str] = [:]
+    for k in keys(fn_renames) {
+        ren[k] = get_or(get(fn_renames, k), k)
+    }
+    var locals: List[Str] = []
+    for name in defs {
+        if name == "_" or contains(locals, name) {
+            continue
+        }
+        push(mut locals, name)
+        ren[name] = "v{len(locals)}"
+    }
+    ren
+}
+
+fn normalize(d: DFn, fn_renames: Map[Str, Str]) -> Str {
+    format_normalized(d, rename_map(fn_names(d), fn_renames))
+}
+
+fn normalize_example(d: DExample, fn_renames: Map[Str, Str]) -> Str {
+    let none: List[Param] = []
+    let no_pats: List[Pattern] = []
+    format_decl_renamed(Decl.Example(d), rename_map(local_defs(none, no_pats, d.body), fn_renames))
+}
+
+fn fn_at(m: Map[Str, FnAt], k: Str) -> FnAt {
+    match get(m, k) {
+        Some(f) => f
+        None => panic("missing function " + k)
+    }
+}
+
+// find_renames pairs functions removed from a file with functions added
+// to it that have the same normalized code. It maps new names to old.
+fn find_renames(old: Version, cur: Version) -> Map[Str, Str] {
+    var ren: Map[Str, Str] = [:]
+    var removed: List[FnAt] = []
+    for k in fn_keys(old.fns) {
+        if not contains(cur.fns, k) {
+            push(mut removed, fn_at(old.fns, k))
+        }
+    }
+    var added: List[FnAt] = []
+    for k in fn_keys(cur.fns) {
+        if not contains(old.fns, k) {
+            push(mut added, fn_at(cur.fns, k))
+        }
+    }
+    sort_by(mut added, fn(f: FnAt) -> Str { f.decl.name })
+    var used: List[Str] = []
+    for a in added {
+        let an = normalize(a.decl, no_renames())
+        for r in removed {
+            if r.path != a.path or contains(used, r.decl.name) {
+                continue
+            }
+            if normalize(r.decl, no_renames()) == an {
+                ren[a.decl.name] = r.decl.name
+                push(mut used, r.decl.name)
+                break
+            }
+        }
+    }
+    ren
+}
+
+// local_renames lists local names that differ between two versions of a
+// function with the same shape.
+fn local_renames(a: DFn, b: DFn) -> List[Str] {
+    let na = fn_names(a)
+    let nb = fn_names(b)
+    var out: List[Str] = []
+    for i in 0..len(na) {
+        if i < len(nb) and na[i] != nb[i] {
+            push(mut out, na[i] + " → " + nb[i])
+        }
+    }
+    out
+}
+
+// calls_renamed lists renamed functions that body calls, as "old → new".
+fn calls_renamed(body: EBlock, renames: Map[Str, Str]) -> List[Str] {
+    let w = walk_body(body)
+    var seen: List[Str] = []
+    var out: List[Str] = []
+    var refs = w.names
+    for m in w.method_calls {
+        push(mut refs, m)
+    }
+    for name in refs {
+        match get(renames, name) {
+            Some(was) => {
+                if not contains(seen, name) {
+                    push(mut seen, name)
+                    push(mut out, was + " → " + name)
+                }
+            }
+            None => ()
+        }
+    }
+    sort(mut out)
+    out
+}
+
+// sort_items orders items by file, then line.
+fn sort_items(items: List[Item]) -> List[Item] {
+    var out = items
+    sort_by(mut out, fn(it: Item) -> Str { item_key(it.place) })
+    out
+}
+
+fn item_key(place: Str) -> Str {
+    var file = place
+    var n = 0
+    match index_of(place, ":") {
+        Some(at) => {
+            file = slice(place, 0, at)
+            n = leading_int(slice(place, at + 1, len(place)))
+        }
+        None => ()
+    }
+    file + from_char_code(0) + zero_pad(n)
+}
+
+fn leading_int(s: Str) -> Int {
+    var n = 0
+    for c in chars(s) {
+        if not is_digit(c) {
+            break
+        }
+        n = n * 10 + char_code(c) - 48
+    }
+    n
+}
+
+fn zero_pad(n: Int) -> Str {
+    let s = str(n)
+    repeat("0", max(0, 12 - len(s))) + s
+}
+
+fn signature(d: DFn) -> Str {
+    format_signature(d with (effects: [], needs_list: [], gives_list: []))
+}
+
+// shape is a signature without parameter names, so renaming a parameter
+// is not reported as a signature change.
+fn shape(d: DFn) -> Str {
+    var ps: List[Param] = []
+    for p in d.params {
+        push(mut ps, p with (name: "_"))
+    }
+    format_signature(d with (name: "_", effects: [], needs_list: [], gives_list: [], params: ps))
+}
+
+fn pattern_text(p: Pattern) -> Str {
+    var pr = new_printer([], no_renames())
+    pattern(mut pr, p)
+    output(pr)
+}
+
+fn contracts(d: DFn) -> List[Str] {
+    var out: List[Str] = []
+    for n in d.needs_list {
+        push(mut out, "needs " + format_expr(n))
+    }
+    for g in d.gives_list {
+        var s = "gives "
+        match g.pat {
+            Some(p) => {
+                s = s + pattern_text(p) + " => "
+            }
+            None => ()
+        }
+        push(mut out, s + format_expr(g.cond))
+    }
+    out
+}
+
+// ---- functions ----
+
+type ReachChange {
+    effect: Str
+    fns: List[FnAt]
+}
+
+fn add_reach(mut changes: List[ReachChange], effect: Str, f: FnAt) {
+    for i in 0..len(changes) {
+        if changes[i].effect == effect {
+            var more = changes[i].fns
+            push(mut more, f)
+            changes[i] = changes[i] with (fns: more)
+            return
+        }
+    }
+    push(mut changes, ReachChange(effect: effect, fns: [f]))
+}
+
+fn decl_source(v: Version, f: FnAt) -> Str {
+    let ls = split(get_or(get(v.files, f.path), ""), "\n")
+    let start = f.decl.span.start.line
+    let stop = f.decl.span.end_pos.line
+    if start < 1 or stop > len(ls) {
+        return ""
+    }
+    join(slice(ls, start - 1, stop), "\n")
+}
+
+fn compare_fns(mut rep: Report, old: Version, cur: Version, renames: Map[Str, Str]) {
+    var reversed: List[Str] = []
+    for n in keys(renames) {
+        push(mut reversed, get_or(get(renames, n), ""))
+    }
+    var gained: List[ReachChange] = []
+    var lost: List[ReachChange] = []
+    for k in fn_keys(cur.fns) {
+        let nf = fn_at(cur.fns, k)
+        var old_key = k
+        match get(renames, nf.decl.name) {
+            Some(o) => {
+                old_key = nf.path + ":" + o
+            }
+            None => ()
+        }
+        let existed = contains(old.fns, old_key)
+        var old_eff: List[Str] = []
+        if existed {
+            old_eff = effect_names(fn_at(old.fns, old_key).decl)
+        }
+        for e in nf.decl.effects {
+            if not contains(old_eff, effect_str(e)) {
+                add_reach(mut gained, effect_str(e), nf)
+            }
+        }
+        if not existed {
+            push(
+                mut rep.signatures,
+                item(fn_place(nf), "new function " + nf.decl.name, [signature(nf.decl)]),
+            )
+            continue
+        }
+        let of = fn_at(old.fns, old_key)
+        let new_eff = effect_names(nf.decl)
+        for e in of.decl.effects {
+            if not contains(new_eff, effect_str(e)) {
+                add_reach(mut lost, effect_str(e), nf)
+            }
+        }
+        let place = fn_place(nf)
+        var label = "fn " + nf.decl.name
+        if old_key != k {
+            label = "fn " + of.decl.name + " → " + nf.decl.name
+        }
+        if shape(of.decl) != shape(nf.decl) {
+            push(
+                mut rep.signatures,
+                item(
+                    place,
+                    label,
+                    ["before: " + signature(of.decl), "after:  " + signature(nf.decl)],
+                ),
+            )
+        }
+        let oc = contracts(of.decl)
+        let nc = contracts(nf.decl)
+        if join(oc, "\n") != join(nc, "\n") {
+            push(
+                mut rep.signatures,
+                item(place, label + " changed its contract", diff_lines(oc, nc)),
+            )
+        }
+        let old_text = format_body(of.decl)
+        let new_text = format_body(nf.decl)
+        let same_shape = normalize(of.decl, no_renames()) == normalize(nf.decl, renames)
+        if old_key != k and same_shape {
+            push(mut rep.safe, item(place, label, ["renamed, same code"]))
+        } else if format_decl(Decl.Func(of.decl)) == format_decl(Decl.Func(nf.decl)) {
+            if decl_source(old, of) != decl_source(cur, nf) {
+                push(mut rep.safe, item(place, label, ["formatting or comments only"]))
+            }
+        } else if old_text == new_text {
+            // Only the signature or contract changed, which is reported
+            // above.
+            let _ = 0
+        } else if same_shape {
+            let detail = local_renames(of.decl, nf.decl)
+            var parts: List[Str] = []
+            if len(detail) > 0 {
+                push(mut parts, "local names changed: " + join(detail, ", "))
+            }
+            let called = calls_renamed(nf.decl.body, renames)
+            if len(called) > 0 {
+                push(mut parts, "now calls " + join(called, ", "))
+            }
+            if len(parts) == 0 {
+                parts = ["only names changed"]
+            }
+            push(mut rep.safe, item(place, label, parts))
+        } else {
+            let (added, removed) = line_diff(split(old_text, "\n"), split(new_text, "\n"))
+            push(mut rep.behavior, item(place, label, ["body changed: +{added} -{removed} lines"]))
+        }
+    }
+    for k in fn_keys(old.fns) {
+        let of = fn_at(old.fns, k)
+        if contains(cur.fns, k) or contains(reversed, of.decl.name) {
+            continue
+        }
+        push(mut rep.signatures, item(of.path, "removed function " + of.decl.name, []))
+        for e in of.decl.effects {
+            add_reach(mut lost, effect_str(e), of)
+        }
+    }
+    sort_by(mut gained, fn(rc: ReachChange) -> Str { rc.effect })
+    sort_by(mut lost, fn(rc: ReachChange) -> Str { rc.effect })
+    for rc in gained {
+        var sources: List[Str] = []
+        var passed: List[Str] = []
+        for f in rc.fns {
+            if calls_into(f, rc.fns) {
+                push(mut passed, f.decl.name)
+            } else {
+                push(mut sources, f.decl.name + " (" + fn_place(f) + ")")
+            }
+        }
+        var detail: List[Str] = []
+        if len(sources) > 0 {
+            push(mut detail, "first used by " + join(sources, ", "))
+        }
+        if len(passed) > 0 {
+            push(mut detail, "passed up through " + join(passed, ", "))
+        }
+        push(mut rep.reach, item("", "+ " + rc.effect + kind_note(rc.effect), detail))
+    }
+    for rc in lost {
+        var names: List[Str] = []
+        for f in rc.fns {
+            push(mut names, f.decl.name)
+        }
+        push(mut rep.reach, item("", "- " + rc.effect, ["no longer used by " + join(names, ", ")]))
+    }
+}
+
+// calls_into reports whether f calls one of the other functions.
+fn calls_into(f: FnAt, others: List[FnAt]) -> Bool {
+    let called = walk_body(f.decl.body).calls
+    for o in others {
+        if not same_fn(o, f) and contains(called, o.decl.name) {
+            return true
+        }
+    }
+    false
+}
+
+fn same_fn(a: FnAt, b: FnAt) -> Bool {
+    a.path == b.path and a.decl.name == b.decl.name and a.decl.span == b.decl.span
+}
+
+fn kind_note(eff: Str) -> Str {
+    if eff.starts_with("net") {
+        if eff == "net" {
+            return "   any host"
+        }
+        return "   network host"
+    }
+    if eff.starts_with("fs.write") {
+        return "   writes files"
+    }
+    if eff.starts_with("fs.read") {
+        return "   reads files"
+    }
+    if eff.starts_with("db.write") {
+        return "   writes data"
+    }
+    ""
+}
+
+// ---- types ----
+
+type TypeAt {
+    path: Str
+    decl: Decl
+    line: Int
+}
+
+fn parsed_file(v: Version, p: Str) -> File {
+    match get(v.parsed, p) {
+        Some(f) => f
+        None => File(name: "", decls: [], comments: [])
+    }
+}
+
+fn collect_types(v: Version) -> Map[Str, TypeAt] {
+    var out: Map[Str, TypeAt] = [:]
+    for p in keys(v.parsed) {
+        for d in parsed_file(v, p).decls {
+            match d {
+                Record(t) => {
+                    out[p + ":type " + t.name] = TypeAt(path: p, decl: d, line: t.span.start.line)
+                }
+                EnumDecl(en) => {
+                    out[p + ":enum " + en.name] = TypeAt(path: p, decl: d, line: en.span.start.line)
+                }
+                UnitDecl(u) => {
+                    out[p + ":unit " + u.name] = TypeAt(path: p, decl: d, line: u.span.start.line)
+                }
+                _ because "other declarations are not types" => ()
+            }
+        }
+    }
+    out
+}
+
+fn type_keys(m: Map[Str, TypeAt]) -> List[Str] {
+    var ks = keys(m)
+    sort(mut ks)
+    ks
+}
+
+fn type_at(m: Map[Str, TypeAt], k: Str) -> TypeAt {
+    match get(m, k) {
+        Some(t) => t
+        None => panic("missing type " + k)
+    }
+}
+
+fn after_colon(k: Str) -> Str {
+    match index_of(k, ":") {
+        Some(at) => slice(k, at + 1, len(k))
+        None => k
+    }
+}
+
+fn field_changes(od: Decl, nd: Decl) -> List[Str] {
+    var detail: List[Str] = []
+    let old_fields = match od {
+        Record(t) => t.fields
+        _ because "the keys match, so both are records" => []
+    }
+    let new_fields = match nd {
+        Record(t) => t.fields
+        _ because "the keys match, so both are records" => []
+    }
+    var old_types: Map[Str, Str] = [:]
+    for f in old_fields {
+        old_types[f.name] = format_type(f.ty)
+    }
+    var new_names: List[Str] = []
+    for f in new_fields {
+        push(mut new_names, f.name)
+        let t = format_type(f.ty)
+        match get(old_types, f.name) {
+            None => push(mut detail, "+ field {f.name}: {t}")
+            Some(was) => {
+                if was != t {
+                    push(mut detail, "~ field {f.name}: {was} → {t}")
+                }
+            }
+        }
+    }
+    for f in old_fields {
+        if not contains(new_names, f.name) {
+            push(mut detail, "- field " + f.name)
+        }
+    }
+    detail
+}
+
+fn variant_changes(cur: Version, od: Decl, nd: Decl) -> List[Str] {
+    var detail: List[Str] = []
+    let old_variants = match od {
+        EnumDecl(en) => en.variants
+        _ because "the keys match, so both are enums" => []
+    }
+    let (enum_name, new_variants) = match nd {
+        EnumDecl(en) => (en.name, en.variants)
+        _ because "the keys match, so both are enums" => ("", [])
+    }
+    var old_names: List[Str] = []
+    for v in old_variants {
+        push(mut old_names, v.name)
+    }
+    var new_names: List[Str] = []
+    for v in new_variants {
+        push(mut new_names, v.name)
+        if not contains(old_names, v.name) {
+            var note = "every match on {enum_name} must handle it, so none can miss it"
+            let arms = count_variant_arms(cur, v.name)
+            if arms > 0 {
+                note = "handled by name in {arms} match arm{plural(arms)}; " + note
+            }
+            push(mut detail, "+ variant {v.name}   {note}")
+        }
+    }
+    for v in old_variants {
+        if not contains(new_names, v.name) {
+            push(mut detail, "- variant " + v.name)
+        }
+    }
+    detail
+}
+
+fn compare_types(mut rep: Report, old: Version, cur: Version) {
+    let ot = collect_types(old)
+    let nt = collect_types(cur)
+    for k in type_keys(nt) {
+        let n = type_at(nt, k)
+        let place = place_of(n.path, n.line)
+        if not contains(ot, k) {
+            push(mut rep.types, item(place, "new " + after_colon(k), []))
+            continue
+        }
+        let o = type_at(ot, k)
+        if format_decl(o.decl) == format_decl(n.decl) {
+            continue
+        }
+        var detail: List[Str] = []
+        if k.starts_with(n.path + ":type ") {
+            detail = field_changes(o.decl, n.decl)
+        } else if k.starts_with(n.path + ":enum ") {
+            detail = variant_changes(cur, o.decl, n.decl)
+        }
+        if len(detail) == 0 {
+            detail = ["formatting or comments only"]
+        }
+        push(mut rep.types, item(place, after_colon(k), detail))
+    }
+    for k in type_keys(ot) {
+        if not contains(nt, k) {
+            push(mut rep.types, item(type_at(ot, k).path, "removed " + after_colon(k), []))
+        }
+    }
+}
+
+fn count_variant_arms(v: Version, variant: Str) -> Int {
+    var n = 0
+    for p in keys(v.parsed) {
+        for d in parsed_file(v, p).decls {
+            var w = new_walk()
+            match d {
+                Func(f) => walk_block(mut w, f.body)
+                Example(x) => walk_block(mut w, x.body)
+                _ because "only functions and examples hold match arms" => ()
+            }
+            for name in w.arm_variants {
+                if name == variant {
+                    n = n + 1
+                }
+            }
+        }
+    }
+    n
+}
+
+// ---- constants ----
+
+type ConstAt {
+    path: Str
+    decl: DConst
+}
+
+fn collect_consts(v: Version) -> Map[Str, ConstAt] {
+    var out: Map[Str, ConstAt] = [:]
+    for p in keys(v.parsed) {
+        for d in parsed_file(v, p).decls {
+            match d {
+                Const(k) => {
+                    out[p + ":" + k.name] = ConstAt(path: p, decl: k)
+                }
+                _ because "only constants are compared here" => ()
+            }
+        }
+    }
+    out
+}
+
+fn const_keys(m: Map[Str, ConstAt]) -> List[Str] {
+    var ks = keys(m)
+    sort(mut ks)
+    ks
+}
+
+fn const_at(m: Map[Str, ConstAt], k: Str) -> ConstAt {
+    match get(m, k) {
+        Some(c) => c
+        None => panic("missing constant " + k)
+    }
+}
+
+fn const_text(d: DConst) -> Str {
+    trim(format_decl(Decl.Const(d)))
+}
+
+// compare_consts reports constants whose value changed, with the code
+// that reads them, since every reader now behaves differently.
+fn compare_consts(mut rep: Report, old: Version, cur: Version) {
+    let oc = collect_consts(old)
+    let nc = collect_consts(cur)
+    for k in const_keys(nc) {
+        let n = const_at(nc, k)
+        let place = place_of(n.path, n.decl.span.start.line)
+        if not contains(oc, k) {
+            push(
+                mut rep.signatures,
+                item(place, "new constant " + n.decl.name, [const_text(n.decl)]),
+            )
+            continue
+        }
+        let o = const_at(oc, k)
+        if const_text(o.decl) != const_text(n.decl) {
+            var detail = ["before: " + const_text(o.decl), "after:  " + const_text(n.decl)]
+            let rs = const_readers(cur, n.path, n.decl.name)
+            if len(rs) > 0 {
+                push(mut detail, "read by " + join(rs, ", "))
+            }
+            push(mut rep.behavior, item(place, "const " + n.decl.name, detail))
+        }
+    }
+    for k in const_keys(oc) {
+        if not contains(nc, k) {
+            let o = const_at(oc, k)
+            push(mut rep.signatures, item(o.path, "removed constant " + o.decl.name, []))
+        }
+    }
+}
+
+// const_readers lists the functions, examples and constants that read the
+// constant name declared in file. Glass forbids reusing a constant's name
+// for a local, so every use of the name in a file that can see it is a
+// read.
+fn const_readers(v: Version, file: Str, name: Str) -> List[Str] {
+    var paths = [file]
+    var others = keys(v.parsed)
+    sort(mut others)
+    for p in others {
+        if p != file {
+            push(mut paths, p)
+        }
+    }
+    var out: List[Str] = []
+    for p in paths {
+        if not contains(v.parsed, p) {
+            continue
+        }
+        let f = parsed_file(v, p)
+        var visible = p == file
+        for d in f.decls {
+            match d {
+                Use(u) => {
+                    if path_join(path_dir(p), u.module + ".glass") == file and contains(
+                        u.names,
+                        name,
+                    ) {
+                        visible = true
+                    }
+                }
+                _ because "only use declarations make names visible" => ()
+            }
+        }
+        if not visible {
+            continue
+        }
+        for d in f.decls {
+            var w = new_walk()
+            var label = ""
+            match d {
+                Func(fd) => {
+                    label = fd.name
+                    walk_exprs(mut w, fd.needs_list)
+                    for g in fd.gives_list {
+                        walk_expr(mut w, g.cond)
+                    }
+                    walk_block(mut w, fd.body)
+                }
+                Example(x) => {
+                    label = "example " + go_quote(x.name)
+                    walk_block(mut w, x.body)
+                }
+                Const(k) => {
+                    label = "const " + k.name
+                    walk_expr(mut w, k.value)
+                }
+                _ because "other declarations hold no code" => ()
+            }
+            if label != "" and contains(w.names, name) {
+                if p != file {
+                    label = label + " (" + p + ")"
+                }
+                push(mut out, label)
+            }
+        }
+    }
+    out
+}
+
+// ---- examples ----
+
+fn status(r: Option[ExampleResult]) -> Str {
+    match r {
+        None => "did not run"
+        Some(res) => if res.pass { "passes" } else { "fails" }
+    }
+}
+
+fn mark(s: Str) -> Str {
+    if s == "passes" {
+        return "✓"
+    }
+    "✗"
+}
+
+fn example_keys(m: Map[Str, ExampleAt]) -> List[Str] {
+    var ks = keys(m)
+    sort(mut ks)
+    ks
+}
+
+fn example_at(m: Map[Str, ExampleAt], k: Str) -> ExampleAt {
+    match get(m, k) {
+        Some(x) => x
+        None => panic("missing example " + k)
+    }
+}
+
+fn compare_examples(mut rep: Report, old: Version, cur: Version, renames: Map[Str, Str]) {
+    for k in example_keys(cur.examples) {
+        let n = example_at(cur.examples, k)
+        let place = place_of(n.path, n.decl.span.start.line)
+        let name = go_quote(n.decl.name)
+        if not contains(old.examples, k) {
+            push(mut rep.examples, item(place, "+ " + name + " " + status(n.result), []))
+            continue
+        }
+        let o = example_at(old.examples, k)
+        let changed = normalize_example(o.decl, no_renames()) != normalize_example(n.decl, renames)
+        let old_status = status(o.result)
+        let new_status = status(n.result)
+        if old_status != new_status {
+            var detail: List[Str] = []
+            match n.result {
+                Some(res) => {
+                    if not res.pass {
+                        for e in res.errors {
+                            for l in error_lines(e, 3) {
+                                push(mut detail, l)
+                            }
+                        }
+                    }
+                }
+                None => ()
+            }
+            if changed {
+                push(mut detail, "the example itself was also edited")
+            } else {
+                push(mut detail, "the example did not change, so the code under it did")
+            }
+            push(
+                mut rep.examples,
+                item(place, mark(new_status) + " " + name + " → " + new_status, detail),
+            )
+        } else if changed {
+            var detail = diff_lines(example_expects(o.decl), example_expects(n.decl))
+            if len(detail) == 0 {
+                detail = ["its setup changed; its expect lines did not"]
+            }
+            push(
+                mut rep.examples,
+                item(place, "~ " + name + " was edited (still " + new_status + ")", detail),
+            )
+        }
+    }
+    for k in example_keys(old.examples) {
+        if not contains(cur.examples, k) {
+            let o = example_at(old.examples, k)
+            push(mut rep.examples, item(o.path, "- " + go_quote(o.decl.name) + " removed", []))
+        }
+    }
+}
+
+// error_lines gives the first lines of an error, at most the given number,
+// without the file position at the start of the first line.
+fn error_lines(s: Str, most: Int) -> List[Str] {
+    var ls = split(s, "\n")
+    match index_of(ls[0], ": ") {
+        Some(at) => {
+            if contains(slice(ls[0], 0, at), ".glass") {
+                ls[0] = slice(ls[0], at + 2, len(ls[0]))
+            }
+        }
+        None => ()
+    }
+    if len(ls) > most {
+        ls = slice(ls, 0, most)
+    }
+    var out: List[Str] = []
+    for i in 0..len(ls) {
+        var l = trim(ls[i])
+        if i > 0 {
+            l = "  " + l
+        }
+        push(mut out, l)
+    }
+    out
+}
+
+// example_expects lists every expect line in an example, nested ones
+// included.
+fn example_expects(d: DExample) -> List[Str] {
+    walk_body(d.body).expects
+}
+
+// diff_lines shows lines removed from a and added in b.
+fn diff_lines(a: List[Str], b: List[Str]) -> List[Str] {
+    var out: List[Str] = []
+    for s in a {
+        if not contains(b, s) {
+            push(mut out, "- " + s)
+        }
+    }
+    for s in b {
+        if not contains(a, s) {
+            push(mut out, "+ " + s)
+        }
+    }
+    out
+}
+
+// line_diff counts added and removed lines using the longest common
+// subsequence.
+fn line_diff(a: List[Str], b: List[Str]) -> (Int, Int) {
+    let n = len(a)
+    let m = len(b)
+    let ta = map(a, fn(s: Str) -> Str { trim(s) })
+    let tb = map(b, fn(s: Str) -> Str { trim(s) })
+    let width = m + 1
+    var dp = fill((n + 1) * width, 0)
+    var i = n - 1
+    while i >= 0 {
+        var j = m - 1
+        while j >= 0 {
+            if ta[i] == tb[j] {
+                dp[i * width + j] = dp[(i + 1) * width + j + 1] + 1
+            } else {
+                dp[i * width + j] = max(dp[(i + 1) * width + j], dp[i * width + j + 1])
+            }
+            j = j - 1
+        }
+        i = i - 1
+    }
+    let common = dp[0]
+    (m - common, n - common)
+}
+
+example "line_diff counts changed lines" {
+    expect line_diff(["a", "b", "c"], ["a", "x", "c", "d"]) == (2, 1)
+}
+
+example "error_lines drops the position" {
+    expect error_lines("m.glass:3:5: expect failed: x\n    a\n    b\n    c", 3) == [
+        "expect failed: x",
+        "  a",
+        "  b",
+    ]
+}

@@ -1,0 +1,28 @@
+$ glass test testdata/programs/tour.glass
+--- stdout
+PASS  testdata/programs/tour.glass: values
+PASS  testdata/programs/tour.glass: records and enums
+PASS  testdata/programs/tour.glass: errors are values
+PASS  testdata/programs/tour.glass: mut is visible at the call
+PASS  testdata/programs/tour.glass: constants
+PASS  testdata/programs/tour.glass: functions as values
+PASS  testdata/programs/tour.glass: contracts
+PASS  testdata/programs/tour.glass: lambdas
+PASS  testdata/programs/tour.glass: record patterns and guards
+PASS  testdata/programs/tour.glass: loops
+PASS  testdata/programs/tour.glass: dot calls
+PASS  testdata/programs/tour.glass: generics
+PASS  testdata/programs/tour.glass: options
+PASS  testdata/programs/tour.glass: built-in functions
+PASS  testdata/programs/tour.glass: maps
+PASS  testdata/programs/tour.glass: tuples
+PASS  testdata/programs/tour.glass: files are not available in examples
+
+17 passed, 0 failed
+--- exit code 0
+
+$ glass run testdata/programs/tour.glass --name Ada
+--- stdout
+trip: 15km
+["Dune"]
+--- exit code 0

@@ -1,0 +1,717 @@
+// Writing Go for calls to built-in functions.
+
+use ast.{Expr, ECall}
+use types.{Ty, FnTy, Named, t_unit, ty_str, is_basic, complete, inst_named}
+use text.{go_quote}
+use gen.{Gen, never, fail, emit, fpos, type_of}
+use gen_types.{gotype, type_id, eq_fn, show_expr, sh_fn, less_fn, less_expr, map_ops, variant, hc, named_of, first_time}
+use gen_expr.{Job, seq}
+
+// elem_ty is the item type of a list type, or Unknown.
+fn elem_ty(t: Ty) -> Ty {
+    match t {
+        ListOf(el) => el
+        _ because "only lists have items" => Ty.Unknown
+    }
+}
+
+fn first_arg(t: Ty) -> Ty {
+    match t {
+        EnumOf(n) => if len(n.args) > 0 { n.args[0] } else { Ty.Unknown }
+        _ because "only Option has a first type argument here" => Ty.Unknown
+    }
+}
+
+fn with_args(t: Ty, args: List[Ty]) -> Ty {
+    Ty.EnumOf(inst_named(named_of(t), args))
+}
+
+fn is_enum_ty(t: Ty) -> Bool {
+    match t {
+        EnumOf(_) => true
+        _ because "only enums are enums" => false
+    }
+}
+
+// builtin compiles a call to a built-in function.
+fn builtin(mut g: Gen, name: Str, e: ECall, want: Ty) -> Str {
+    let p = fpos(mut g, e.pos)
+    let a_exprs = arg_exprs(e)
+    // An empty [] given to a built-in that also takes a function gets its
+    // item type from that function.
+    var list_want = Ty.Unknown
+    if name == "any" or name == "all" or name == "find" or name == "map" or name == "filter" {
+        match type_of(g, a_exprs[1], Ty.Unknown) {
+            FnOf(ft) => if len(ft.params) == 1 {
+                list_want = Ty.ListOf(ft.params[0])
+            }
+            _ because "the checker found the function" => ()
+        }
+    } else if name == "unique" or name == "slice" {
+        // Or from the type the call must have.
+        let ct = type_of(g, Expr.Call(e), want)
+        match ct {
+            ListOf(_) => {
+                list_want = ct
+            }
+            _ because "the call gives text" => ()
+        }
+    } else if name == "flatten" {
+        let ct = type_of(g, Expr.Call(e), want)
+        match ct {
+            ListOf(_) => {
+                list_want = Ty.ListOf(ct)
+            }
+            _ because "the checker found the type" => ()
+        }
+    } else if name == "index_of" {
+        // Or from the item it looks for.
+        if not is_basic(type_of(g, a_exprs[0], Ty.Unknown), "Str") {
+            list_want = Ty.ListOf(type_of(g, a_exprs[1], Ty.Unknown))
+        }
+    }
+    var arg_ts: List[Ty] = []
+    for (i, x) in enumerate(a_exprs) {
+        let w = if i == 0 { list_want } else { Ty.Unknown }
+        push(mut arg_ts, type_of(g, x, w))
+    }
+    let t0 = if len(arg_ts) > 0 { arg_ts[0] } else { Ty.Unknown }
+    let el0 = elem_ty(t0)
+    let rt = type_of(g, Expr.Call(e), want)
+
+    if name == "panic" {
+        let (a, nv) = seq(mut g, plain_jobs(e, [], list_want))
+        if nv {
+            return never
+        }
+        emit(mut g, "rt.Panic(" + a[0] + ", " + p + ")")
+        return never
+    }
+
+    // Values stored into a list are copies.
+    var jobs: List[Job] = []
+    if name == "push" {
+        jobs = [Job.L(a_exprs[0]), Job.V(a_exprs[1], el0)]
+    } else if name == "fold" {
+        let ft = FnTy(params: [rt, el0], muts: [], ret: rt, effects: [])
+        jobs = [
+            Job.E(a_exprs[0], Ty.Unknown),
+            Job.V(a_exprs[1], rt),
+            Job.E(a_exprs[2], Ty.FnOf(ft)),
+        ]
+    } else if name == "insert" {
+        jobs = [Job.L(a_exprs[0]), Job.E(a_exprs[1], Ty.Unknown), Job.V(a_exprs[2], el0)]
+    } else if name == "fill" {
+        jobs = [Job.E(a_exprs[0], Ty.Unknown), Job.V(a_exprs[1], elem_ty(rt))]
+    } else if name == "get_or" {
+        jobs = [Job.E(a_exprs[0], with_args(t0, [rt])), Job.V(a_exprs[1], rt)]
+    } else if name == "contains" or name == "get" or name == "remove" or name == "index_of" {
+        jobs = match t0 {
+            ListOf(el) => plain_jobs(e, [Ty.Unknown, el], list_want)
+            MapOf(k, _) => plain_jobs(e, [Ty.Unknown, k], list_want)
+            _ because "text needs no wanted types" => plain_jobs(e, [], list_want)
+        }
+    } else if name == "is_some" or name == "is_none" {
+        var w = Ty.Unknown
+        if is_enum_ty(t0) and not complete(t0) {
+            w = with_args(t0, [t_unit])
+        }
+        jobs = plain_jobs(e, [w], list_want)
+    } else {
+        jobs = plain_jobs(e, [], list_want)
+    }
+    let (a, nv) = seq(mut g, jobs)
+    if nv {
+        return never
+    }
+    builtin_call(mut g, name, e, a, p, t0, el0, rt)
+}
+
+fn arg_exprs(e: ECall) -> List[Expr] {
+    var out: List[Expr] = []
+    for a in e.args {
+        push(mut out, a.value)
+    }
+    out
+}
+
+// plain_jobs compiles every argument in order. Mut arguments become
+// pointers.
+fn plain_jobs(e: ECall, wants: List[Ty], list_want: Ty) -> List[Job] {
+    var jobs: List[Job] = []
+    for (i, a) in enumerate(e.args) {
+        if a.is_mut {
+            push(mut jobs, Job.L(a.value))
+            continue
+        }
+        var w = if i < len(wants) { wants[i] } else { Ty.Unknown }
+        if i == 0 {
+            match w {
+                Unknown => {
+                    w = list_want
+                }
+                _ because "a wanted type was given" => ()
+            }
+        }
+        push(mut jobs, Job.E(a.value, w))
+    }
+    jobs
+}
+
+fn builtin_call(mut g: Gen, name: Str, e: ECall, a: List[Str], p: Str, t0: Ty, el0: Ty, rt: Ty) -> Str {
+    if name == "print" {
+        return "rt.Print(" + show_expr(mut g, t0, a[0]) + ", " + p + ")"
+    }
+    if name == "stdin" {
+        return "rt.Stdin(" + p + ")"
+    }
+    if name == "len" {
+        if is_basic(t0, "Str") {
+            return "rt.LenStr(" + a[0] + ")"
+        }
+        return "(" + a[0] + ").Len()"
+    }
+    if name == "push" {
+        return "rt.Push(" + a[0] + ", " + a[1] + ", " + sh_fn(mut g, el0) + ")"
+    }
+    if name == "sort" {
+        let lf = less_fn(mut g, el0)
+        return "rt.Sort(" + a[0] + ", " + lf + ", " + sh_fn(mut g, el0) + ")"
+    }
+    if name == "sort_by" {
+        let kt = gen_ret(type_of(g, e.args[1].value, Ty.Unknown))
+        let lf = less_fn(mut g, kt)
+        return "rt.SortBy(" + a[0] + ", " + a[1] + ", " + lf + ", " + sh_fn(mut g, el0) + ", " + p + ")"
+    }
+    if name == "reverse" {
+        return "rt.Reverse(" + a[0] + ", " + sh_fn(mut g, el0) + ")"
+    }
+    if name == "map" {
+        return "rt.MapList(" + a[0] + ", " + a[1] + ", " + p + ")"
+    }
+    if name == "filter" {
+        return "rt.Filter(" + a[0] + ", " + a[1] + ", " + sh_fn(mut g, el0) + ", " + p + ")"
+    }
+    if name == "fold" {
+        return "rt.Fold(" + a[0] + ", " + a[1] + ", " + a[2] + ", " + p + ")"
+    }
+    if name == "sum" {
+        if is_basic(el0, "Dec") {
+            return "rt.SumD(" + a[0] + ")"
+        }
+        return "rt.SumI(" + a[0] + ", " + p + ")"
+    }
+    if name == "contains" {
+        if is_basic(t0, "Str") {
+            return "rt.ContainsStr(" + a[0] + ", " + a[1] + ")"
+        }
+        match t0 {
+            MapOf(_, _) => {
+                return "rt.MapHas(" + a[0] + ", " + a[1] + ", " + map_ops(mut g, t0) + ")"
+            }
+            _ because "lists are searched item by item" => ()
+        }
+        return "rt.Contains(" + a[0] + ", " + a[1] + ", " + eq_fn(mut g, el0) + ")"
+    }
+    if name == "keys" {
+        return "rt.MapKeys(" + a[0] + ", " + sh_fn(mut g, map_key(t0)) + ")"
+    }
+    if name == "values" {
+        return "rt.MapValues(" + a[0] + ", " + sh_fn(mut g, map_val(t0)) + ")"
+    }
+    if name == "remove" {
+        let mt = type_of(g, e.args[0].value, Ty.Unknown)
+        return "rt.MapRemove(" + a[0] + ", " + a[1] + ", " + map_ops(mut g, mt) + ")"
+    }
+    if name == "get" {
+        return map_get(mut g, t0, rt, a[0], a[1])
+    }
+    if name == "entries" or name == "enumerate" or name == "zip" {
+        return pairs(mut g, name, rt, a, p)
+    }
+    if name == "any" {
+        return "rt.Any(" + a[0] + ", " + a[1] + ", " + p + ")"
+    }
+    if name == "all" {
+        return "rt.All(" + a[0] + ", " + a[1] + ", " + p + ")"
+    }
+    if name == "find" {
+        return some_of(mut g, rt, "rt.Find(" + a[0] + ", " + a[1] + ", " + p + ")")
+    }
+    if name == "index_of" {
+        if is_basic(t0, "Str") {
+            return some_of(mut g, rt, "rt.IndexOf(" + a[0] + ", " + a[1] + ")")
+        }
+        let c = "rt.IndexOfList(" + a[0] + ", " + a[1] + ", " + eq_fn(mut g, el0) + ")"
+        return some_of(mut g, rt, c)
+    }
+    if name == "slice" {
+        if is_basic(t0, "Str") {
+            return "rt.Slice(" + a[0] + ", " + a[1] + ", " + a[2] + ", " + p + ")"
+        }
+        return "rt.SliceList(" + a[0] + ", " + a[1] + ", " + a[2] + ", " + sh_fn(mut g, el0) + ", " + p + ")"
+    }
+    if name == "insert" {
+        return "rt.Insert(" + a[0] + ", " + a[1] + ", " + a[2] + ", " + sh_fn(mut g, el0) + ", " + p + ")"
+    }
+    if name == "remove_at" {
+        return "rt.RemoveAt(" + a[0] + ", " + a[1] + ", " + sh_fn(mut g, el0) + ", " + p + ")"
+    }
+    if name == "pop" {
+        let c = "rt.Pop(" + a[0] + ", " + sh_fn(mut g, el0) + ")"
+        return some_of(mut g, rt, c)
+    }
+    if name == "fill" {
+        return "rt.Fill(" + a[0] + ", " + a[1] + ", " + sh_fn(mut g, elem_ty(rt)) + ", " + p + ")"
+    }
+    if name == "unique" {
+        let ef = eq_fn(mut g, el0)
+        return "rt.Unique(" + a[0] + ", " + ef + ", " + sh_fn(mut g, el0) + ")"
+    }
+    if name == "flatten" {
+        return "rt.Flatten(" + a[0] + ", " + sh_fn(mut g, elem_ty(rt)) + ")"
+    }
+    if name == "pow" {
+        return "rt.PowI(" + a[0] + ", " + a[1] + ", " + p + ")"
+    }
+    if name == "get_or" or name == "is_some" or name == "is_none" {
+        var opt = t0
+        if name == "get_or" {
+            opt = with_args(t0, [rt])
+        } else if not complete(t0) {
+            opt = with_args(t0, [t_unit])
+        }
+        return option_helper(mut g, name, opt, a)
+    }
+    if name == "starts_with" {
+        return "rt.StartsWith(" + a[0] + ", " + a[1] + ")"
+    }
+    if name == "ends_with" {
+        return "rt.EndsWith(" + a[0] + ", " + a[1] + ")"
+    }
+    if name == "replace" {
+        return "rt.Replace(" + a[0] + ", " + a[1] + ", " + a[2] + ", " + p + ")"
+    }
+    if name == "pad_left" or name == "pad_right" {
+        let left = if name == "pad_left" { "true" } else { "false" }
+        return "rt.Pad(" + a[0] + ", " + a[1] + ", " + left + ")"
+    }
+    if name == "split" {
+        return "rt.Split(" + a[0] + ", " + a[1] + ", " + p + ")"
+    }
+    if name == "join" {
+        return "rt.Join(" + a[0] + ", " + a[1] + ")"
+    }
+    if name == "trim" {
+        return "rt.Trim(" + a[0] + ")"
+    }
+    if name == "upper" {
+        return "rt.Upper(" + a[0] + ")"
+    }
+    if name == "lower" {
+        return "rt.Lower(" + a[0] + ")"
+    }
+    if name == "lines" {
+        return "rt.Lines(" + a[0] + ")"
+    }
+    if name == "chars" {
+        return "rt.Chars(" + a[0] + ")"
+    }
+    if name == "repeat" {
+        return "rt.Repeat(" + a[0] + ", " + a[1] + ", " + p + ")"
+    }
+    if name == "parse_int" or name == "parse_dec" {
+        return prelude_call(mut g, name, rt, a)
+    }
+    if name == "str" {
+        return show_expr(mut g, t0, a[0])
+    }
+    if name == "dec" {
+        return "rt.DecFromInt(" + a[0] + ")"
+    }
+    if name == "round" or name == "floor" {
+        let u = match t0 {
+            Basic(_, un) => un
+            _ because "round and floor take a Dec" => ""
+        }
+        let f = if name == "floor" { "rt.FloorD" } else { "rt.RoundD" }
+        return f + "(" + a[0] + ", " + go_quote(u) + ", " + p + ")"
+    }
+    if name == "div" {
+        return "rt.DivI(" + a[0] + ", " + a[1] + ", " + p + ")"
+    }
+    if name == "abs" {
+        if is_basic(t0, "Dec") {
+            return "rt.AbsD(" + a[0] + ")"
+        }
+        return "rt.AbsI(" + a[0] + ", " + p + ")"
+    }
+    if name == "min" or name == "max" {
+        return min_max(mut g, name, t0, a)
+    }
+    if name == "now" {
+        return "rt.Now(" + p + ")"
+    }
+    if name == "env" {
+        let f = "env{type_id(mut g, rt)}"
+        if first_time(mut g, f) {
+            let og = gotype(mut g, rt)
+            let some = variant(mut g, rt, "Some")
+            let none = variant(mut g, rt, "None")
+            push(
+                mut g.helpers,
+                "func " + f + "(name string, pos int32) " + og + " \{\n\tif v, ok := rt.Env(name, pos); ok \{\n\t\treturn " + some + "\{F0: v\}\n\t\}\n\treturn " + none + "\{\}\n\}\n\n",
+            )
+        }
+        return f + "(" + a[0] + ", " + p + ")"
+    }
+    if name == "random" {
+        return "rt.Random(" + a[0] + ", " + a[1] + ", " + p + ")"
+    }
+    if contains(
+        [
+            "list_dir",
+            "make_dir",
+            "remove_path",
+            "rename_path",
+            "copy_file",
+            "make_temp_dir",
+            "exec",
+            "exec_live",
+        ],
+        name,
+    ) {
+        return prelude_call(mut g, name, rt, with_pos(a, p))
+    }
+    if name == "is_dir" {
+        return "rt.IsDir(" + a[0] + ", " + p + ")"
+    }
+    if name == "eprint" {
+        return "rt.Eprint(" + show_expr(mut g, t0, a[0]) + ", " + p + ")"
+    }
+    if name == "sha256" {
+        return "rt.Sha256(" + a[0] + ")"
+    }
+    if name == "char_code" {
+        return "rt.CharCode(" + a[0] + ", " + p + ")"
+    }
+    if name == "from_char_code" {
+        return "rt.FromCharCode(" + a[0] + ", " + p + ")"
+    }
+    if name == "is_letter" {
+        return "rt.IsLetter(" + a[0] + ", " + p + ")"
+    }
+    if name == "is_digit" {
+        return "rt.IsDigit(" + a[0] + ", " + p + ")"
+    }
+    if name == "is_upper" {
+        return "rt.IsUpper(" + a[0] + ", " + p + ")"
+    }
+    if contains(["read_file", "write_file", "http_get", "db_get"], name) {
+        if name == "http_get" {
+            g.need_http = true
+        }
+        return prelude_call(mut g, name, rt, with_pos(a, p))
+    }
+    if name == "db_put" {
+        return "rt.DbPut(" + a[0] + ", " + a[1] + ", " + a[2] + ", " + p + ")"
+    }
+    if name == "db_keys" {
+        return "rt.DbKeys(" + a[0] + ", " + p + ")"
+    }
+    fail(mut g, "compile: built-in " + name + " is not supported yet")
+    never
+}
+
+fn with_pos(a: List[Str], p: Str) -> List[Str] {
+    var out = a
+    push(mut out, p)
+    out
+}
+
+fn gen_ret(t: Ty) -> Ty {
+    match t {
+        FnOf(f) => f.ret
+        _ because "sort_by takes a function" => Ty.Unknown
+    }
+}
+
+fn map_key(t: Ty) -> Ty {
+    match t {
+        MapOf(k, _) => k
+        _ because "only maps have keys" => Ty.Unknown
+    }
+}
+
+fn map_val(t: Ty) -> Ty {
+    match t {
+        MapOf(_, v) => v
+        _ because "only maps have values" => Ty.Unknown
+    }
+}
+
+fn min_max(mut g: Gen, name: Str, t: Ty, a: List[Str]) -> Str {
+    let gt = gotype(mut g, t)
+    let f = name + "{type_id(mut g, t)}"
+    if first_time(mut g, f) {
+        // min keeps a unless b is smaller; max keeps a unless b is larger.
+        let test = if name == "max" { less_expr(t, "a", "b") } else { less_expr(t, "b", "a") }
+        push(
+            mut g.helpers,
+            "func " + f + "(a, b " + gt + ") " + gt + " \{\n\tif " + test + " \{\n\t\treturn b\n\t\}\n\treturn a\n\}\n\n",
+        )
+    }
+    f + "(" + a[0] + ", " + a[1] + ")"
+}
+
+// pairs compiles entries, enumerate and zip, which build a list of
+// tuples. Items copied into the tuples are marked shared.
+fn pairs(mut g: Gen, name: Str, lt: Ty, a: List[Str], at: Str) -> Str {
+    let tt = elem_ty(lt)
+    let (t0, t1) = match tt {
+        TupleOf(elems) => (elems[0], elems[1])
+        _ because "these built-ins give pairs" => (Ty.Unknown, Ty.Unknown)
+    }
+    let tup = gotype(mut g, tt)
+    let f = name + "{type_id(mut g, lt)}"
+    if first_time(mut g, f) {
+        if name == "entries" {
+            let mg = gotype(mut g, Ty.MapOf(t0, t1))
+            let lg = gotype(mut g, lt)
+            let g0 = gotype(mut g, t0)
+            let g1 = gotype(mut g, t1)
+            let s0 = sh_line(mut g, t0, "k")
+            let s1 = sh_line(mut g, t1, "v")
+            push(
+                mut g.helpers,
+                "func " + f + "(m " + mg + ") " + lg + " \{\n\tout := make([]" + tup + ", 0, m.Len())\n\trt.MapEach(m, func(k " + g0 + ", v " + g1 + ") \{\n" + s0 + s1 + "\t\tout = append(out, " + tup + "\{F0: k, F1: v\})\n\t\})\n\treturn rt.ListOf(out...)\n\}\n\n",
+            )
+        } else if name == "enumerate" {
+            let g1 = gotype(mut g, t1)
+            let lg = gotype(mut g, lt)
+            let s1 = sh_line(mut g, t1, "x")
+            push(
+                mut g.helpers,
+                "func " + f + "(xs rt.List[" + g1 + "]) " + lg + " \{\n\tout := make([]" + tup + ", 0, xs.Len())\n\tfor i, x := range xs.Items() \{\n" + s1 + "\t\tout = append(out, " + tup + "\{F0: int64(i), F1: x\})\n\t\}\n\treturn rt.ListOf(out...)\n\}\n\n",
+            )
+        } else {
+            let g0 = gotype(mut g, t0)
+            let g1 = gotype(mut g, t1)
+            let lg = gotype(mut g, lt)
+            let s0 = sh_line(mut g, t0, "x")
+            let s1 = sh_line(mut g, t1, "y")
+            push(
+                mut g.helpers,
+                "func " + f + "(xs rt.List[" + g0 + "], ys rt.List[" + g1 + "], pos int32) " + lg + " \{\n\tif xs.Len() != ys.Len() \{\n\t\trt.Fail(pos, nil, \"zip needs lists of the same length, but got %d and %d\", xs.Len(), ys.Len())\n\t\}\n\tout := make([]" + tup + ", 0, xs.Len())\n\tfor i, x := range xs.Items() \{\n\t\ty := ys.Items()[i]\n" + s0 + s1 + "\t\tout = append(out, " + tup + "\{F0: x, F1: y\})\n\t\}\n\treturn rt.ListOf(out...)\n\}\n\n",
+            )
+        }
+    }
+    if name == "zip" {
+        return f + "(" + a[0] + ", " + a[1] + ", " + at + ")"
+    }
+    f + "(" + a[0] + ")"
+}
+
+fn sh_line(mut g: Gen, t: Ty, x: Str) -> Str {
+    if not hc(g, t) {
+        return ""
+    }
+    "\t\t" + sh_fn(mut g, t) + "(" + x + ")\n"
+}
+
+// some_of wraps a call that gives (value, ok) in an Option.
+fn some_of(mut g: Gen, opt: Ty, c: Str) -> Str {
+    let f = "some{type_id(mut g, opt)}"
+    if first_time(mut g, f) {
+        let vg = gotype(mut g, first_arg(opt))
+        let og = gotype(mut g, opt)
+        let some = variant(mut g, opt, "Some")
+        let none = variant(mut g, opt, "None")
+        push(
+            mut g.helpers,
+            "func " + f + "(v " + vg + ", ok bool) " + og + " \{\n\tif ok \{\n\t\treturn " + some + "\{F0: v\}\n\t\}\n\treturn " + none + "\{\}\n\}\n\n",
+        )
+    }
+    f + "(" + c + ")"
+}
+
+// option_helper compiles get_or, is_some and is_none.
+fn option_helper(mut g: Gen, name: Str, opt: Ty, a: List[Str]) -> Str {
+    let f = replace(name, "_", "") + "{type_id(mut g, opt)}"
+    let some = variant(mut g, opt, "Some")
+    if first_time(mut g, f) {
+        if name == "get_or" {
+            let el = gotype(mut g, first_arg(opt))
+            let og = gotype(mut g, opt)
+            push(
+                mut g.helpers,
+                "func " + f + "(o " + og + ", fallback " + el + ") " + el + " \{\n\tif s, ok := o.(" + some + "); ok \{\n\t\treturn s.F0\n\t\}\n\treturn fallback\n\}\n\n",
+            )
+        } else {
+            let wanted = if name == "is_none" { "!ok" } else { "ok" }
+            let og = gotype(mut g, opt)
+            push(
+                mut g.helpers,
+                "func " + f + "(o " + og + ") bool \{\n\t_, ok := o.(" + some + ")\n\treturn " + wanted + "\n\}\n\n",
+            )
+        }
+    }
+    f + "(" + join(a, ", ") + ")"
+}
+
+// map_get looks up a key and wraps the answer in an Option.
+fn map_get(mut g: Gen, m: Ty, opt: Ty, mp: Str, k: Str) -> Str {
+    let f = "get{type_id(mut g, m)}"
+    if first_time(mut g, f) {
+        let mg = gotype(mut g, m)
+        let kg = gotype(mut g, map_key(m))
+        let og = gotype(mut g, opt)
+        let ops = map_ops(mut g, m)
+        let some = variant(mut g, opt, "Some")
+        let none = variant(mut g, opt, "None")
+        push(
+            mut g.helpers,
+            "func " + f + "(m " + mg + ", k " + kg + ") " + og + " \{\n\tif v, ok := rt.MapGet(m, k, " + ops + "); ok \{\n\t\treturn " + some + "\{F0: v\}\n\t\}\n\treturn " + none + "\{\}\n\}\n\n",
+        )
+    }
+    f + "(" + mp + ", " + k + ")"
+}
+
+// prelude_call calls a generated wrapper for a built-in that returns one
+// of the prelude error enums.
+fn prelude_call(mut g: Gen, name: Str, rt: Ty, args: List[Str]) -> Str {
+    let (ok_t, en) = match rt {
+        ResultOf(o, er) => (o, er)
+        _ because "these built-ins give results" => (Ty.Unknown, Ty.Unknown)
+    }
+    let res_t = gotype(mut g, rt)
+    let ok_g = gotype(mut g, ok_t)
+    let err_g = gotype(mut g, en)
+    let f = "bi_" + name
+    if first_time(mut g, f) {
+        var body = ""
+        if name == "list_dir" {
+            body = "func " + f + "(p string, pos int32) " + res_t + " \{\n\tnames, kind, msg := rt.ListDir(p, pos)\n" + kinds(
+                mut g,
+                en,
+                ok_g,
+                err_g,
+                "names",
+            ) + "\}\n\n"
+        } else if name == "make_dir" or name == "remove_path" {
+            let c = if name == "make_dir" { "MakeDir" } else { "RemovePath" }
+            body = "func " + f + "(p string, pos int32) " + res_t + " \{\n\tkind, msg := rt." + c + "(p, pos)\n" + kinds(
+                mut g,
+                en,
+                ok_g,
+                err_g,
+                "rt.Unit\{\}",
+            ) + "\}\n\n"
+        } else if name == "rename_path" {
+            body = "func " + f + "(from, to string, pos int32) " + res_t + " \{\n\tkind, msg := rt.RenamePath(from, to, pos)\n" + kinds(
+                mut g,
+                en,
+                ok_g,
+                err_g,
+                "rt.Unit\{\}",
+            ) + "\}\n\n"
+        } else if name == "copy_file" {
+            body = "func " + f + "(from, to string, pos int32) " + res_t + " \{\n\tkind, msg := rt.CopyFile(from, to, pos)\n" + kinds(
+                mut g,
+                en,
+                ok_g,
+                err_g,
+                "rt.Unit\{\}",
+            ) + "\}\n\n"
+        } else if name == "make_temp_dir" {
+            body = "func " + f + "(p string, pos int32) " + res_t + " \{\n\tdir, kind, msg := rt.MakeTempDir(p, pos)\n" + kinds(
+                mut g,
+                en,
+                ok_g,
+                err_g,
+                "dir",
+            ) + "\}\n\n"
+        } else if name == "exec" {
+            body = "func " + f + "(cmd string, args rt.List[string], env rt.Map[string, string], pos int32) " + res_t + " \{\n\tcode, stdout, stderr, kind, msg := rt.Exec(cmd, args, env, pos)\n" + kinds(
+                mut g,
+                en,
+                ok_g,
+                err_g,
+                ok_g + "\{F_code: code, F_stdout: stdout, F_stderr: stderr\}",
+            ) + "\}\n\n"
+        } else if name == "exec_live" {
+            body = "func " + f + "(cmd string, args rt.List[string], pos int32) " + res_t + " \{\n\tcode, kind, msg := rt.ExecLive(cmd, args, pos)\n" + kinds(
+                mut g,
+                en,
+                ok_g,
+                err_g,
+                "code",
+            ) + "\}\n\n"
+        } else if name == "parse_int" {
+            body = "func " + f + "(s string) " + res_t + " \{\n\tif n, ok := rt.ParseInt(s); ok \{\n\t\treturn rt.OK[" + ok_g + ", " + err_g + "](n)\n\t\}\n\treturn " + err_value(
+                mut g,
+                en,
+                ok_g,
+                err_g,
+                "Invalid",
+                "s",
+            ) + "\n\}\n\n"
+        } else if name == "parse_dec" {
+            body = "func " + f + "(s string) " + res_t + " \{\n\tif d, ok := rt.ParseDec(s); ok \{\n\t\treturn rt.OK[" + ok_g + ", " + err_g + "](d)\n\t\}\n\treturn " + err_value(
+                mut g,
+                en,
+                ok_g,
+                err_g,
+                "Invalid",
+                "s",
+            ) + "\n\}\n\n"
+        } else if name == "read_file" {
+            let denied = err_value(mut g, en, ok_g, err_g, "Denied", "msg")
+            let missing = err_value(mut g, en, ok_g, err_g, "NotFound", "msg")
+            body = "func " + f + "(p string, pos int32) " + res_t + " \{\n\ttext, kind, msg := rt.ReadFile(p, pos)\n\tswitch kind \{\n\tcase \"Denied\":\n\t\treturn " + denied + "\n\tcase \"NotFound\":\n\t\treturn " + missing + "\n\t\}\n\treturn rt.OK[" + ok_g + ", " + err_g + "](text)\n\}\n\n"
+        } else if name == "write_file" {
+            let denied = err_value(mut g, en, ok_g, err_g, "Denied", "msg")
+            let failed = err_value(mut g, en, ok_g, err_g, "Failed", "msg")
+            body = "func " + f + "(p, text string, pos int32) " + res_t + " \{\n\tkind, msg := rt.WriteFile(p, text, pos)\n\tswitch kind \{\n\tcase \"Denied\":\n\t\treturn " + denied + "\n\tcase \"Failed\":\n\t\treturn " + failed + "\n\t\}\n\treturn rt.OK[" + ok_g + ", " + err_g + "](rt.Unit\{\})\n\}\n\n"
+        } else if name == "http_get" {
+            let offline = err_value(mut g, en, ok_g, err_g, "Offline", "")
+            let failed = err_value(mut g, en, ok_g, err_g, "Failed", "msg")
+            let status = err_value(mut g, en, ok_g, err_g, "Status", "status")
+            body = "func " + f + "(url string, pos int32) " + res_t + " \{\n\tbody, kind, msg, status := rt.Fetch(url, pos)\n\tswitch kind \{\n\tcase \"Offline\":\n\t\treturn " + offline + "\n\tcase \"Failed\":\n\t\treturn " + failed + "\n\tcase \"Status\":\n\t\treturn " + status + "\n\t\}\n\t_ = msg\n\t_ = status\n\treturn rt.OK[" + ok_g + ", " + err_g + "](body)\n\}\n\n"
+        } else if name == "db_get" {
+            body = "func " + f + "(table, key string, pos int32) " + res_t + " \{\n\tif v, ok := rt.DbGet(table, key, pos); ok \{\n\t\treturn rt.OK[" + ok_g + ", " + err_g + "](v)\n\t\}\n\treturn " + err_value(
+                mut g,
+                en,
+                ok_g,
+                err_g,
+                "Missing",
+                "key",
+            ) + "\n\}\n\n"
+        }
+        push(mut g.helpers, body)
+    }
+    f + "(" + join(args, ", ") + ")"
+}
+
+// err_value is a Go error result holding one variant of the error enum.
+fn err_value(mut g: Gen, en: Ty, ok_g: Str, err_g: Str, name: Str, x: Str) -> Str {
+    let vt = variant(mut g, en, name)
+    if x == "" {
+        return "rt.Err[" + ok_g + ", " + err_g + "](" + vt + "\{\})"
+    }
+    "rt.Err[" + ok_g + ", " + err_g + "](" + vt + "\{F0: " + x + "\})"
+}
+
+// kinds turns the error kind a runtime call gave back into a variant of
+// an IoError or ProcError, or returns ok when there is none.
+fn kinds(mut g: Gen, en: Ty, ok_g: Str, err_g: Str, okv: Str) -> Str {
+    var sb = ["\tswitch kind \{\n"]
+    for k in ["NotFound", "Denied", "Failed"] {
+        push(
+            mut sb,
+            "\tcase " + go_quote(k) + ":\n\t\treturn " + err_value(mut g, en, ok_g, err_g, k, "msg") + "\n",
+        )
+    }
+    push(mut sb, "\t\}\n\treturn rt.OK[" + ok_g + ", " + err_g + "](" + okv + ")\n")
+    join(sb, "")
+}

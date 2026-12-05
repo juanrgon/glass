@@ -1,0 +1,172 @@
+// Command line flags, read the way Go's flag package reads them, so glass
+// accepts the same command lines it always has.
+
+use text.{go_quote}
+
+// Flag is one flag a command takes. value is its default.
+type Flag {
+    name: Str
+    is_bool: Bool
+    usage: Str
+    value: Str
+}
+
+// Parsed is the result of reading a command line. When failed is true,
+// message is what to print before the usage, and help says the user asked
+// for help, which is not an error.
+type Parsed {
+    values: Map[Str, Str]
+    rest: List[Str]
+    failed: Bool
+    help: Bool
+    message: Str
+}
+
+fn fail_with(msg: Str) -> Parsed {
+    Parsed(values: [:], rest: [], failed: true, help: false, message: msg + "\n")
+}
+
+fn parse_bool(s: Str) -> Option[Bool] {
+    if contains(["1", "t", "T", "TRUE", "true", "True"], s) {
+        return Option.Some(true)
+    }
+    if contains(["0", "f", "F", "FALSE", "false", "False"], s) {
+        return Option.Some(false)
+    }
+    Option.None
+}
+
+fn find_flag(flags: List[Flag], name: Str) -> Option[Flag] {
+    for f in flags {
+        if f.name == name {
+            return Option.Some(f)
+        }
+    }
+    Option.None
+}
+
+// parse_flags reads flags from the front of args. Reading stops at the
+// first argument that is not a flag, or after "--".
+fn parse_flags(flags: List[Flag], args: List[Str]) -> Parsed {
+    var vals: Map[Str, Str] = [:]
+    for f in flags {
+        vals[f.name] = f.value
+    }
+    var i = 0
+    while i < len(args) {
+        let s = args[i]
+        if len(s) < 2 or not s.starts_with("-") {
+            break
+        }
+        var minuses = 1
+        if slice(s, 1, 2) == "-" {
+            minuses = 2
+            if len(s) == 2 {
+                i = i + 1
+                break
+            }
+        }
+        var name = slice(s, minuses, len(s))
+        if name == "" or name.starts_with("-") or name.starts_with("=") {
+            return fail_with("bad flag syntax: " + s)
+        }
+        i = i + 1
+        var has_value = false
+        var value = ""
+        match index_of(name, "=") {
+            Some(at) => {
+                value = slice(name, at + 1, len(name))
+                name = slice(name, 0, at)
+                has_value = true
+            }
+            None => ()
+        }
+        let flag = match find_flag(flags, name) {
+            Some(f) => f
+            None => {
+                if name == "help" or name == "h" {
+                    return Parsed(values: [:], rest: [], failed: true, help: true, message: "")
+                }
+                return fail_with("flag provided but not defined: -" + name)
+            }
+        }
+        if flag.is_bool {
+            if has_value {
+                match parse_bool(value) {
+                    Some(b) => {
+                        vals[name] = str(b)
+                    }
+                    None => {
+                        return fail_with(
+                            "invalid boolean value " + go_quote(value) + " for -" + name + ": parse error",
+                        )
+                    }
+                }
+            } else {
+                vals[name] = "true"
+            }
+            continue
+        }
+        if not has_value and i < len(args) {
+            has_value = true
+            value = args[i]
+            i = i + 1
+        }
+        if not has_value {
+            return fail_with("flag needs an argument: -" + name)
+        }
+        vals[name] = value
+    }
+    Parsed(values: vals, rest: slice(args, i, len(args)), failed: false, help: false, message: "")
+}
+
+// print_defaults lists the flags and what they do, sorted by name, like
+// Go's PrintDefaults.
+fn print_defaults(flags: List[Flag]) -> Str {
+    var sorted = flags
+    sort_by(mut sorted, fn(f: Flag) -> Str { f.name })
+    var out = ""
+    for f in sorted {
+        var line = "  -" + f.name
+        if not f.is_bool {
+            line = line + " string"
+        }
+        if len(line) <= 4 {
+            line = line + "\t"
+        } else {
+            line = line + "\n    \t"
+        }
+        line = line + replace(f.usage, "\n", "\n    \t")
+        if not f.is_bool and f.value != "" {
+            line = line + " (default " + go_quote(f.value) + ")"
+        }
+        out = out + line + "\n"
+    }
+    out
+}
+
+example "flags stop at the first other argument" {
+    let flags = [
+        Flag(name: "o", is_bool: false, usage: "out", value: ""),
+        Flag(name: "w", is_bool: true, usage: "write", value: ""),
+    ]
+    let p = parse_flags(flags, ["-w", "--o=x", "a.glass", "-w"])
+    expect not p.failed
+    expect p.values == ["o": "x", "w": "true"]
+    expect p.rest == ["a.glass", "-w"]
+}
+
+example "bad flags fail" {
+    let flags = [Flag(name: "o", is_bool: false, usage: "out", value: "")]
+    expect parse_flags(flags, ["-x"]).message == "flag provided but not defined: -x\n"
+    expect parse_flags(flags, ["-o"]).message == "flag needs an argument: -o\n"
+    expect parse_flags(flags, ["-h"]).help
+}
+
+example "defaults look like Go's" {
+    let flags = [
+        Flag(name: "w", is_bool: true, usage: "write", value: ""),
+        Flag(name: "C", is_bool: false, usage: "here", value: "."),
+    ]
+    expect print_defaults(flags) == "  -C string\n    \there (default \".\")\n  -w\twrite\n"
+}

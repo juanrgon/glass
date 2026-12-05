@@ -1,0 +1,13 @@
+$ glass test testdata/cases/generics.glass
+--- stdout
+PASS  testdata/cases/generics.glass: generic functions
+PASS  testdata/cases/generics.glass: generic records
+PASS  testdata/cases/generics.glass: generic enums
+PASS  testdata/cases/generics.glass: mut and results in generic code
+FAIL  testdata/cases/generics.glass: a broken needs in generic code
+      testdata/cases/generics.glass:21:19: first was called with a broken needs condition: len(xs) > 0
+          len(xs) is 0
+          at first, called from example "a broken needs in generic code" at testdata/cases/generics.glass:174:16
+
+4 passed, 1 failed
+--- exit code 1

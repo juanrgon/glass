@@ -122,6 +122,15 @@ fn add_tax(mut prices: List[Dec[usd]], rate: Dec) {
     add_tax(mut prices, 0.10)
 ```
 
+A field of a variable can be passed as `mut` too:
+
+```glass
+    add_tax(mut order.prices, 0.10)
+```
+
+Two `mut` arguments in one call can't reach the same value, so
+`f(mut order, mut order.prices)` is an error.
+
 Records and lists are values. Assigning one to another name makes a copy,
 so a change through one name never shows up through another.
 
@@ -288,11 +297,16 @@ Glass comes with functions for lists, text, maps and numbers:
   `enumerate` and `zip`.
 - Text: `split`, `join`, `lines`, `chars`, `trim`, `upper`, `lower`,
   `starts_with`, `ends_with`, `replace`, `repeat`, `pad_left`,
-  `pad_right`, `slice`, `index_of`, `contains` and `str`.
+  `pad_right`, `slice`, `index_of`, `contains`, `str`, `char_code`,
+  `from_char_code`, `is_letter`, `is_digit`, `is_upper` and `sha256`.
 - Numbers: `abs`, `min`, `max`, `div`, `pow`, `dec`, `round`, `floor`,
   `parse_int` and `parse_dec`.
 - Maps: `get`, `keys`, `values`, `entries`, `remove` and `contains`.
 - Options: `get_or`, `is_some` and `is_none`.
+- The outside world, each with an effect: `print`, `eprint`, `stdin`,
+  `read_file`, `write_file`, `list_dir`, `is_dir`, `make_dir`,
+  `make_temp_dir`, `rename_path`, `copy_file`, `remove_path`, `exec`, `exec_live`,
+  `env`, `now`, `random` and `http_get`.
 
 A function that can come up empty, like `find`, `index_of` or `pop`,
 gives an `Option`, never a made-up value like `-1`. A function that
@@ -544,6 +558,7 @@ The effects are:
 | `db.read`    | reading the database          | `db.read(orders)`     |
 | `db.write`   | writing the database          | `db.write(orders)`    |
 | `env`        | reading environment variables | `env(HOME)`           |
+| `proc`       | running other programs        | `proc(go)`            |
 
 The rules:
 
@@ -629,6 +644,7 @@ Examples run in a sandbox, so they give the same answer every time:
 - random numbers come from a fixed seed
 - the database starts empty
 - no environment variables are set
+- running another program returns `ProcError.Denied`
 
 ```glass
 example "files are not available in examples" {

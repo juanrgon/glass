@@ -1,0 +1,84 @@
+type Log {
+    lines_out: List[Str]
+    count: Int
+}
+
+type Book {
+    title: Str
+    log: Log
+}
+
+fn note(mut log: Log, line: Str) {
+    push(mut log.lines_out, line)
+    log.count = log.count + 1
+}
+
+fn note_book(mut book: Book, line: Str) {
+    push(mut book.log.lines_out, line)
+    note(mut book.log, "again")
+}
+
+fn size(xs: List[Int]) -> Int {
+    len(xs)
+}
+
+fn keep(xs: List[Int]) -> List[Int] {
+    xs
+}
+
+fn counter(xs: List[Int]) -> Fn() -> Int {
+    fn() -> Int { len(xs) }
+}
+
+fn wrap(xs: List[Int]) -> List[List[Int]] {
+    [xs]
+}
+
+fn grow(mut xs: List[Int], seen: List[Int]) -> Int {
+    push(mut xs, 9)
+    len(seen)
+}
+
+example "a field can be passed as mut" {
+    var log = Log(lines_out: [], count: 0)
+    note(mut log, "one")
+    push(mut log.lines_out, "two")
+    expect log.lines_out == ["one", "two"]
+    expect log.count == 1
+    var book = Book(title: "Dune", log: log)
+    note_book(mut book, "three")
+    expect book.log.lines_out == ["one", "two", "three", "again"]
+    expect log.lines_out == ["one", "two"]
+}
+
+example "passing a value does not let the callee change it" {
+    var xs = [1, 2]
+    expect size(xs) == 2
+    push(mut xs, 3)
+    expect xs == [1, 2, 3]
+    var kept = keep(xs)
+    push(mut kept, 4)
+    expect xs == [1, 2, 3]
+    push(mut xs, 5)
+    expect kept == [1, 2, 3, 4]
+    let boxed = wrap(xs)
+    push(mut xs, 6)
+    expect boxed == [[1, 2, 3, 5]]
+}
+
+example "a function made from an argument keeps the value it saw" {
+    var xs = [1, 2]
+    let count = counter(xs)
+    push(mut xs, 3)
+    expect count() == 2
+    expect len(xs) == 3
+}
+
+example "a mut argument and a plain one stay separate" {
+    var xs = [1]
+    expect grow(mut xs, xs) == 1
+    expect xs == [1, 9]
+}
+
+fn main() {
+}

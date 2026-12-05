@@ -1,0 +1,1113 @@
+// The formatter prints Glass code in its one standard layout.
+
+use ast.{Comment, Effect, TypeExpr, TypeParam, Param, Expr, Arg, EMap, EIf, EBlock, Pattern, Stmt, Decl, DFn, File, SynError, expr_pos, decl_span, stmt_span}
+use parser.{parse_file}
+
+const indent_str = "    "
+
+// max_width is the line length after which argument lists break.
+const max_width = 100
+
+const prec_or = 1
+const prec_and = 2
+const prec_not = 3
+const prec_cmp = 4
+const prec_range = 5
+const prec_add = 6
+const prec_mul = 7
+const prec_unary = 8
+const prec_postfix = 9
+
+// Printer holds the output and where it is. flat is true while measuring,
+// so lines never break. ren renames names, for comparing code in review.
+type Printer {
+    out: List[Str]
+    indent: Int
+    comments: List[Comment]
+    ci: Int
+    last_line: Int
+    col: Int
+    flat: Bool
+    ren: Map[Str, Str]
+}
+
+// SeqItems is what a comma list holds: expressions, map entries or call
+// arguments.
+enum SeqItems {
+    Exprs(List[Expr])
+    Entries(EMap)
+    Args(List[Arg])
+}
+
+fn new_printer(comments: List[Comment], ren: Map[Str, Str]) -> Printer {
+    Printer(
+        out: [],
+        indent: 0,
+        comments: comments,
+        ci: 0,
+        last_line: 0,
+        col: 0,
+        flat: false,
+        ren: ren,
+    )
+}
+
+fn no_renames() -> Map[Str, Str] {
+    [:]
+}
+
+fn output(p: Printer) -> Str {
+    join(p.out, "")
+}
+
+// ---- entry points ----
+
+// format_source parses and formats src.
+fn format_source(name: Str, src: Str) -> Str or SynError {
+    let res = try parse_file(name, src, 0)
+    let (f, _) = res
+    ok(format_file(f))
+}
+
+// format_file formats a parsed file, keeping its comments.
+fn format_file(f: File) -> Str {
+    var p = new_printer(f.comments, no_renames())
+    print_file(mut p, f)
+    output(p)
+}
+
+// format_file_no_comments formats a file without its comments.
+fn format_file_no_comments(f: File) -> Str {
+    let none: List[Comment] = []
+    var p = new_printer(none, no_renames())
+    print_file(mut p, f)
+    output(p)
+}
+
+// format_decl formats one declaration without comments.
+fn format_decl(d: Decl) -> Str {
+    format_decl_renamed(d, no_renames())
+}
+
+// format_decl_renamed formats a declaration without comments, renaming
+// names by ren.
+fn format_decl_renamed(d: Decl, ren: Map[Str, Str]) -> Str {
+    let none: List[Comment] = []
+    var p = new_printer(none, ren)
+    decl(mut p, d)
+    output(p)
+}
+
+// format_normalized formats a function with its name hidden and names
+// renamed by ren. Two functions that differ only in local names print the
+// same when ren maps those names to the same placeholders.
+fn format_normalized(d: DFn, ren: Map[Str, Str]) -> Str {
+    format_decl_renamed(Decl.Func(d with (name: "_")), ren)
+}
+
+// format_body formats only the statements of a function body.
+fn format_body(d: DFn) -> Str {
+    let none: List[Comment] = []
+    var p = new_printer(none, no_renames())
+    block_body(mut p, d.body)
+    output(p)
+}
+
+// format_expr formats one expression.
+fn format_expr(e: Expr) -> Str {
+    let none: List[Comment] = []
+    var p = new_printer(none, no_renames())
+    expr(mut p, e, 0)
+    output(p)
+}
+
+// format_type formats a type expression.
+fn format_type(t: TypeExpr) -> Str {
+    let none: List[Comment] = []
+    var p = new_printer(none, no_renames())
+    typ(mut p, t)
+    output(p)
+}
+
+// format_signature formats a function's first line and clauses, without
+// its body.
+fn format_signature(d: DFn) -> Str {
+    let none: List[Comment] = []
+    var p = new_printer(none, no_renames())
+    fn_header(mut p, d)
+    let cs = chars(output(p))
+    var n = len(cs)
+    while n > 0 and contains([" ", "\{", "\n"], cs[n - 1]) {
+        n = n - 1
+    }
+    join(slice(cs, 0, n), "")
+}
+
+// ---- output helpers ----
+
+fn nm(p: Printer, s: Str) -> Str {
+    get_or(get(p.ren, s), s)
+}
+
+fn w(mut p: Printer, s: Str) {
+    push(mut p.out, s)
+    if contains(s, "\n") {
+        let pieces = split(s, "\n")
+        p.col = len(pieces[len(pieces) - 1])
+    } else {
+        p.col = p.col + len(s)
+    }
+}
+
+fn write_indent(mut p: Printer) {
+    w(mut p, repeat(indent_str, p.indent))
+}
+
+fn seq_len(items: SeqItems) -> Int {
+    match items {
+        Exprs(xs) => len(xs)
+        Entries(m) => len(m.map_keys)
+        Args(xs) => len(xs)
+    }
+}
+
+fn seq_line(items: SeqItems, i: Int) -> Int {
+    match items {
+        Exprs(xs) => expr_pos(xs[i]).line
+        Entries(m) => expr_pos(m.map_keys[i]).line
+        Args(xs) => expr_pos(xs[i].value).line
+    }
+}
+
+fn seq_item(mut p: Printer, items: SeqItems, i: Int) {
+    match items {
+        Exprs(xs) => expr(mut p, xs[i], 0)
+        Entries(m) => {
+            expr(mut p, m.map_keys[i], 0)
+            w(mut p, ": ")
+            expr(mut p, m.vals[i], 0)
+        }
+        Args(xs) => {
+            let a = xs[i]
+            if a.is_mut {
+                w(mut p, "mut ")
+            }
+            if a.name != "" {
+                w(mut p, "{a.name}: ")
+            }
+            expr(mut p, a.value, 0)
+        }
+    }
+}
+
+// seq_flat prints open, the items separated by commas, and close, all on
+// one line unless a block inside breaks it.
+fn seq_flat(mut p: Printer, open: Str, close: Str, items: SeqItems) {
+    w(mut p, open)
+    for i in 0..seq_len(items) {
+        if i > 0 {
+            w(mut p, ", ")
+        }
+        seq_item(mut p, items, i)
+    }
+    w(mut p, close)
+}
+
+// comment_within says whether an unprinted comment sits between lines a
+// and b, so a list spanning those lines must stay broken to keep it in
+// place. A comment trailing line b comes after the list.
+fn comment_within(p: Printer, a: Int, b: Int) -> Bool {
+    for k in p.ci..len(p.comments) {
+        let l = p.comments[k].pos.line
+        if l >= a and l < b {
+            return true
+        }
+        if l >= b {
+            return false
+        }
+    }
+    false
+}
+
+// seq prints open, the items separated by commas, and close. It keeps
+// them on one line when they fit, and otherwise puts one item on each
+// line.
+fn seq(mut p: Printer, open: Str, close: Str, start_line: Int, items: SeqItems) {
+    let n = seq_len(items)
+    var q = Printer(
+        out: [],
+        indent: p.indent,
+        comments: [],
+        ci: 0,
+        last_line: 0,
+        col: p.col,
+        flat: true,
+        ren: p.ren,
+    )
+    seq_flat(mut q, open, close, items)
+    let flat = output(q)
+    var last = start_line
+    if n > 0 {
+        last = seq_line(items, n - 1)
+    }
+    let pieces = split(flat, "\n")
+    let fits = p.col + len(pieces[0]) <= max_width
+    if n == 0 or p.flat or fits and not comment_within(p, start_line, last) {
+        if len(pieces) == 1 {
+            w(mut p, flat)
+        } else {
+            // A block inside, like a lambda: print it in place.
+            seq_flat(mut p, open, close, items)
+        }
+        return
+    }
+    w(mut p, open)
+    newline(mut p, start_line)
+    p.indent = p.indent + 1
+    for i in 0..n {
+        let line = seq_line(items, i)
+        leading(mut p, line, false)
+        write_indent(mut p)
+        seq_item(mut p, items, i)
+        w(mut p, ",")
+        newline(mut p, line)
+    }
+    p.indent = p.indent - 1
+    write_indent(mut p)
+    w(mut p, close)
+}
+
+// newline ends the current output line, which came from source line
+// line, adding any comment that trails that line.
+fn newline(mut p: Printer, line: Int) {
+    while p.ci < len(p.comments) and p.comments[p.ci].trailing and p.comments[p.ci].pos.line <= line {
+        let text = p.comments[p.ci].text
+        w(mut p, "  {text}")
+        p.ci = p.ci + 1
+    }
+    w(mut p, "\n")
+    if line > p.last_line {
+        p.last_line = line
+    }
+}
+
+// leading prints comments that come before source line line, each on its
+// own line, keeping single blank lines from the source.
+fn leading(mut p: Printer, line: Int, blanks: Bool) {
+    while p.ci < len(p.comments) and p.comments[p.ci].pos.line < line {
+        let c = p.comments[p.ci]
+        if blanks and p.last_line > 0 and c.pos.line > p.last_line + 1 {
+            w(mut p, "\n")
+        }
+        write_indent(mut p)
+        w(mut p, c.text)
+        w(mut p, "\n")
+        p.last_line = c.pos.line
+        p.ci = p.ci + 1
+    }
+    if blanks and p.last_line > 0 and line > p.last_line + 1 {
+        w(mut p, "\n")
+    }
+}
+
+// ---- declarations ----
+
+fn print_file(mut p: Printer, f: File) {
+    for (k, d) in enumerate(f.decls) {
+        let start = decl_span(d).start
+        if k > 0 {
+            let prev = f.decls[k - 1]
+            let prev_end = decl_span(prev).end_pos
+            let gap = start.line > prev_end.line + 1 or has_comment_between(
+                p,
+                prev_end.line,
+                start.line,
+            )
+            if not groupable(prev, d) or gap {
+                w(mut p, "\n")
+            }
+        }
+        p.last_line = 0
+        leading(mut p, start.line, true)
+        decl(mut p, d)
+    }
+    if p.ci < len(p.comments) {
+        if len(f.decls) > 0 {
+            w(mut p, "\n")
+        }
+        while p.ci < len(p.comments) {
+            let text = p.comments[p.ci].text
+            w(mut p, "{text}\n")
+            p.ci = p.ci + 1
+        }
+    }
+}
+
+fn has_comment_between(p: Printer, a: Int, b: Int) -> Bool {
+    for k in p.ci..len(p.comments) {
+        let l = p.comments[k].pos.line
+        if l > a and l < b {
+            return true
+        }
+        if l >= b {
+            return false
+        }
+    }
+    false
+}
+
+// decl_kind names the kinds of declaration that sit together without a
+// blank line between them, and is empty for the rest.
+fn decl_kind(d: Decl) -> Str {
+    match d {
+        Use(_) => "use"
+        UnitDecl(_) => "unit"
+        Const(_) => "const"
+        _ because "other declarations always get a blank line" => ""
+    }
+}
+
+fn groupable(a: Decl, b: Decl) -> Bool {
+    let kind = decl_kind(a)
+    kind != "" and kind == decl_kind(b)
+}
+
+fn decl(mut p: Printer, d: Decl) {
+    let sp = decl_span(d)
+    match d {
+        Use(u) => {
+            let sep = ", "
+            w(mut p, "use {u.module}.\{{join(u.names, sep)}\}")
+            newline(mut p, sp.end_pos.line)
+        }
+        UnitDecl(u) => {
+            w(mut p, "unit {u.name}")
+            newline(mut p, sp.end_pos.line)
+        }
+        Const(c) => {
+            w(mut p, "const {c.name}")
+            match c.ty {
+                Some(t) => {
+                    w(mut p, ": ")
+                    typ(mut p, t)
+                }
+                None => ()
+            }
+            w(mut p, " = ")
+            expr(mut p, c.value, 0)
+            newline(mut p, sp.end_pos.line)
+        }
+        Record(t) => {
+            w(mut p, "type {t.name}{type_params_str(t.type_params)} \{")
+            newline(mut p, sp.start.line)
+            p.indent = p.indent + 1
+            for fld in t.fields {
+                leading(mut p, fld.pos.line, true)
+                write_indent(mut p)
+                w(mut p, "{fld.name}: ")
+                typ(mut p, fld.ty)
+                newline(mut p, fld.pos.line)
+            }
+            leading(mut p, sp.end_pos.line, true)
+            p.indent = p.indent - 1
+            w(mut p, "\}")
+            newline(mut p, sp.end_pos.line)
+        }
+        EnumDecl(en) => {
+            w(mut p, "enum {en.name}{type_params_str(en.type_params)} \{")
+            newline(mut p, sp.start.line)
+            p.indent = p.indent + 1
+            for v in en.variants {
+                leading(mut p, v.pos.line, true)
+                write_indent(mut p)
+                w(mut p, v.name)
+                if len(v.payload) > 0 {
+                    w(mut p, "(")
+                    type_list(mut p, v.payload)
+                    w(mut p, ")")
+                }
+                newline(mut p, v.pos.line)
+            }
+            leading(mut p, sp.end_pos.line, true)
+            p.indent = p.indent - 1
+            w(mut p, "\}")
+            newline(mut p, sp.end_pos.line)
+        }
+        Func(fd) => {
+            fn_header(mut p, fd)
+            block_body(mut p, fd.body)
+            newline(mut p, sp.end_pos.line)
+        }
+        Example(ex) => {
+            w(mut p, "example {quote(ex.name)} ")
+            block_body(mut p, ex.body)
+            newline(mut p, sp.end_pos.line)
+        }
+    }
+}
+
+fn type_params_str(tps: List[TypeParam]) -> Str {
+    if len(tps) == 0 {
+        return ""
+    }
+    var names: List[Str] = []
+    for tp in tps {
+        push(mut names, tp.name)
+    }
+    "[" + join(names, ", ") + "]"
+}
+
+fn params(mut p: Printer, ps: List[Param]) {
+    w(mut p, "(")
+    for (i, prm) in enumerate(ps) {
+        if i > 0 {
+            w(mut p, ", ")
+        }
+        if prm.is_mut {
+            w(mut p, "mut ")
+        }
+        w(mut p, "{nm(p, prm.name)}: ")
+        typ(mut p, prm.ty)
+    }
+    w(mut p, ")")
+}
+
+fn fn_header(mut p: Printer, d: DFn) {
+    w(mut p, "fn {d.name}{type_params_str(d.type_params)}")
+    params(mut p, d.params)
+    match d.ret {
+        Some(r) => {
+            w(mut p, " -> ")
+            typ(mut p, r)
+            match d.err_type {
+                Some(et) => {
+                    w(mut p, " or ")
+                    typ(mut p, et)
+                }
+                None => ()
+            }
+        }
+        None => ()
+    }
+    if len(d.effects) == 0 and len(d.needs_list) == 0 and len(d.gives_list) == 0 {
+        w(mut p, " ")
+        return
+    }
+    newline(mut p, d.span.start.line)
+    let n_effects = len(d.effects)
+    if n_effects > 0 {
+        leading(mut p, d.effects[0].pos.line, false)
+        w(mut p, indent_str + "uses " + effects_str(d.effects))
+        newline(mut p, d.effects[n_effects - 1].pos.line)
+    }
+    let n_needs = len(d.needs_list)
+    if n_needs > 0 {
+        leading(mut p, expr_pos(d.needs_list[0]).line, false)
+        w(mut p, indent_str + "needs ")
+        for (i, n) in enumerate(d.needs_list) {
+            if i > 0 {
+                w(mut p, ", ")
+            }
+            expr(mut p, n, 0)
+        }
+        newline(mut p, expr_pos(d.needs_list[n_needs - 1]).line)
+    }
+    for g in d.gives_list {
+        let line = expr_pos(g.cond).line
+        leading(mut p, line, false)
+        w(mut p, indent_str + "gives ")
+        match g.pat {
+            Some(pat) => {
+                pattern(mut p, pat)
+                w(mut p, " => ")
+            }
+            None => ()
+        }
+        expr(mut p, g.cond, 0)
+        newline(mut p, line)
+    }
+    leading(mut p, d.body.pos.line, false)
+}
+
+fn effects_str(effects: List[Effect]) -> Str {
+    var parts: List[Str] = []
+    for e in effects {
+        push(mut parts, effect_text(e))
+    }
+    join(parts, ", ")
+}
+
+// uses_suffix writes " uses a, b" for a function type or an anonymous
+// function, or nothing when it has no effects.
+fn uses_suffix(effects: List[Effect]) -> Str {
+    if len(effects) == 0 {
+        return ""
+    }
+    " uses " + effects_str(effects)
+}
+
+// plain_arg_char says whether c can appear in an effect argument without
+// quotes.
+fn plain_arg_char(c: Str) -> Bool {
+    let code = char_code(c)
+    if code >= 97 and code <= 122 {
+        return true
+    }
+    if code >= 65 and code <= 90 {
+        return true
+    }
+    if code >= 48 and code <= 57 {
+        return true
+    }
+    contains([".", "_", "-", "/", ":"], c)
+}
+
+fn effect_text(e: Effect) -> Str {
+    if e.arg == "" {
+        return e.name
+    }
+    for c in chars(e.arg) {
+        if not plain_arg_char(c) {
+            return "{e.name}({quote(e.arg)})"
+        }
+    }
+    "{e.name}({e.arg})"
+}
+
+fn type_list(mut p: Printer, ts: List[TypeExpr]) {
+    for (i, t) in enumerate(ts) {
+        if i > 0 {
+            w(mut p, ", ")
+        }
+        typ(mut p, t)
+    }
+}
+
+fn typ(mut p: Printer, t: TypeExpr) {
+    if t.name == "()" {
+        w(mut p, "()")
+    } else if t.name == "or" {
+        typ(mut p, t.args[0])
+        w(mut p, " or ")
+        typ(mut p, t.args[1])
+    } else if t.name == "tuple" {
+        w(mut p, "(")
+        type_list(mut p, t.args)
+        w(mut p, ")")
+    } else if t.name == "Fn" {
+        w(mut p, "Fn(")
+        type_list(mut p, t.args)
+        w(mut p, ") -> ")
+        match t.ret {
+            Some(r) => typ(mut p, r)
+            None => ()
+        }
+        w(mut p, uses_suffix(t.effects))
+    } else {
+        w(mut p, t.name)
+        if len(t.args) > 0 {
+            w(mut p, "[")
+            type_list(mut p, t.args)
+            w(mut p, "]")
+        }
+    }
+}
+
+// ---- statements ----
+
+// block_body prints { ... } across lines, without a final newline.
+fn block_body(mut p: Printer, b: EBlock) {
+    w(mut p, "\{")
+    newline(mut p, b.pos.line)
+    p.indent = p.indent + 1
+    let saved = p.last_line
+    p.last_line = b.pos.line
+    for s in b.stmts {
+        let sp = stmt_span(s)
+        leading(mut p, sp.start.line, true)
+        write_indent(mut p)
+        stmt(mut p, s)
+        newline(mut p, sp.end_pos.line)
+    }
+    leading(mut p, b.end_pos.line, false)
+    p.indent = p.indent - 1
+    write_indent(mut p)
+    w(mut p, "\}")
+    if saved > p.last_line {
+        p.last_line = saved
+    }
+}
+
+fn stmt(mut p: Printer, s: Stmt) {
+    match s {
+        Let(l) => {
+            if l.is_var {
+                w(mut p, "var ")
+            } else {
+                w(mut p, "let ")
+            }
+            match l.pat {
+                Some(pt) => pattern(mut p, Pattern.Tuple(pt))
+                None => w(mut p, nm(p, l.name))
+            }
+            match l.ty {
+                Some(t) => {
+                    w(mut p, ": ")
+                    typ(mut p, t)
+                }
+                None => ()
+            }
+            w(mut p, " = ")
+            expr(mut p, l.value, 0)
+        }
+        Assign(a) => {
+            expr(mut p, a.target, 0)
+            w(mut p, " = ")
+            expr(mut p, a.value, 0)
+        }
+        Break(_) => w(mut p, "break")
+        Continue(_) => w(mut p, "continue")
+        Return(r) => {
+            w(mut p, "return")
+            match r.value {
+                Some(x) => {
+                    w(mut p, " ")
+                    expr(mut p, x, 0)
+                }
+                None => ()
+            }
+        }
+        For(fs) => {
+            w(mut p, "for ")
+            match fs.pat {
+                Some(pt) => pattern(mut p, Pattern.Tuple(pt))
+                None => w(mut p, nm(p, fs.name))
+            }
+            w(mut p, " in ")
+            expr(mut p, fs.iter, 0)
+            w(mut p, " ")
+            block_body(mut p, fs.body)
+        }
+        While(ws) => {
+            w(mut p, "while ")
+            expr(mut p, ws.cond, 0)
+            w(mut p, " ")
+            block_body(mut p, ws.body)
+        }
+        Expect(ex) => {
+            w(mut p, "expect ")
+            expr(mut p, ex.cond, 0)
+        }
+        ExprStmt(es) => match es.x {
+            If(ifx) => if_expr(mut p, ifx, true)
+            _ because "an if statement is the only special case" => expr(mut p, es.x, 0)
+        }
+    }
+}
+
+// ---- expressions ----
+
+fn bin_prec(op: Str) -> Int {
+    if op == "or" {
+        return prec_or
+    }
+    if op == "and" {
+        return prec_and
+    }
+    if contains(["==", "!=", "<", "<=", ">", ">="], op) {
+        return prec_cmp
+    }
+    if op == ".." {
+        return prec_range
+    }
+    if op == "+" or op == "-" {
+        return prec_add
+    }
+    prec_mul
+}
+
+fn expr_prec(e: Expr) -> Int {
+    match e {
+        Binary(b) => bin_prec(b.op)
+        Unary(u) => if u.op == "not" { prec_not } else { prec_unary }
+        Try(_) => prec_unary
+        _ because "everything else binds tighter than any operator" => prec_postfix + 1
+    }
+}
+
+fn is_unit_lit(e: Expr) -> Bool {
+    match e {
+        UnitLit(_) => true
+        _ because "only () is left out of ok(())" => false
+    }
+}
+
+// expr prints e, adding parentheses when its precedence is below min.
+fn expr(mut p: Printer, e: Expr, min_prec: Int) {
+    if expr_prec(e) < min_prec {
+        w(mut p, "(")
+        expr(mut p, e, 0)
+        w(mut p, ")")
+        return
+    }
+    match e {
+        IntLit(n) => w(mut p, group_digits(n.text) + n.unit_name)
+        DecLit(n) => {
+            let halves = split(n.text, ".")
+            w(mut p, group_digits(halves[0]) + "." + halves[1] + n.unit_name)
+        }
+        BoolLit(b) => if b.value { w(mut p, "true") } else { w(mut p, "false") }
+        UnitLit(_) => w(mut p, "()")
+        StrLit(s) => {
+            w(mut p, "\"")
+            var k = 0
+            for part in s.parts {
+                if part.is_expr {
+                    w(mut p, "\{")
+                    if k < len(s.exprs) {
+                        // A string cannot hold a line break, so the
+                        // expression stays on one line.
+                        let was_flat = p.flat
+                        p.flat = true
+                        expr(mut p, s.exprs[k], 0)
+                        p.flat = was_flat
+                    } else {
+                        w(mut p, part.text)
+                    }
+                    k = k + 1
+                    w(mut p, "\}")
+                } else {
+                    w(mut p, escape(part.text))
+                }
+            }
+            w(mut p, "\"")
+        }
+        Name(n) => w(mut p, nm(p, n.name))
+        ListLit(l) => seq(mut p, "[", "]", l.pos.line, SeqItems.Exprs(l.elems))
+        TupleLit(l) => seq(mut p, "(", ")", l.pos.line, SeqItems.Exprs(l.elems))
+        MapLit(m) => {
+            if len(m.map_keys) == 0 {
+                w(mut p, "[:]")
+            } else {
+                seq(mut p, "[", "]", m.pos.line, SeqItems.Entries(m))
+            }
+        }
+        Ok(o) => {
+            w(mut p, "ok(")
+            if not is_unit_lit(o.x) {
+                expr(mut p, o.x, 0)
+            }
+            w(mut p, ")")
+        }
+        Err(o) => {
+            w(mut p, "err(")
+            expr(mut p, o.x, 0)
+            w(mut p, ")")
+        }
+        Call(c) => {
+            match c.callee {
+                // x.f(a) may call the function f, which review may rename.
+                Field(fe) => {
+                    expr(mut p, fe.x, prec_postfix)
+                    w(mut p, "." + nm(p, fe.name))
+                }
+                _ because "other callees print as they are" => expr(mut p, c.callee, prec_postfix)
+            }
+            call_args(mut p, c.pos.line, c.args)
+        }
+        Field(fe) => {
+            expr(mut p, fe.x, prec_postfix)
+            w(mut p, "." + fe.name)
+        }
+        Index(ix) => {
+            expr(mut p, ix.x, prec_postfix)
+            w(mut p, "[")
+            expr(mut p, ix.index, 0)
+            w(mut p, "]")
+        }
+        Unary(u) => if u.op == "not" {
+            w(mut p, "not ")
+            expr(mut p, u.x, prec_not)
+        } else {
+            w(mut p, "-")
+            expr(mut p, u.x, prec_unary)
+        }
+        Binary(b) => {
+            let prec = bin_prec(b.op)
+            var left = prec
+            if prec == prec_cmp or prec == prec_range {
+                left = prec + 1
+            }
+            expr(mut p, b.x, left)
+            if b.op == ".." {
+                w(mut p, "..")
+            } else {
+                w(mut p, " " + b.op + " ")
+            }
+            expr(mut p, b.y, prec + 1)
+        }
+        If(ifx) => if_expr(mut p, ifx, false)
+        Block(b) => block_body(mut p, b)
+        Match(m) => {
+            w(mut p, "match ")
+            expr(mut p, m.x, 0)
+            w(mut p, " \{")
+            newline(mut p, m.pos.line)
+            p.indent = p.indent + 1
+            for arm in m.arms {
+                leading(mut p, arm.pos.line, true)
+                write_indent(mut p)
+                pattern(mut p, arm.pat)
+                match arm.guard {
+                    Some(g) => {
+                        w(mut p, " if ")
+                        expr(mut p, g, 0)
+                    }
+                    None => ()
+                }
+                if arm.reason != "" {
+                    w(mut p, " because " + quote(arm.reason))
+                }
+                w(mut p, " => ")
+                expr(mut p, arm.body, 0)
+                newline(mut p, end_line(arm.body, arm.pos.line))
+            }
+            leading(mut p, m.end_pos.line, false)
+            p.indent = p.indent - 1
+            write_indent(mut p)
+            w(mut p, "\}")
+        }
+        Lambda(l) => {
+            w(mut p, "fn")
+            params(mut p, l.params)
+            match l.ret {
+                Some(r) => {
+                    w(mut p, " -> ")
+                    typ(mut p, r)
+                }
+                None => ()
+            }
+            w(mut p, uses_suffix(l.effects))
+            w(mut p, " ")
+            inline_or_block(mut p, l.body)
+        }
+        Try(t) => {
+            w(mut p, "try ")
+            expr(mut p, t.x, prec_unary)
+            match t.else_part {
+                Some(el) => {
+                    w(mut p, " else ")
+                    expr(mut p, el, prec_postfix)
+                }
+                None => ()
+            }
+        }
+        With(wx) => {
+            expr(mut p, wx.x, prec_postfix)
+            w(mut p, " with ")
+            call_args(mut p, wx.pos.line, wx.args)
+        }
+    }
+}
+
+fn call_args(mut p: Printer, line: Int, xs: List[Arg]) {
+    seq(mut p, "(", ")", line, SeqItems.Args(xs))
+}
+
+// if_expr prints an if. Statement-level ifs always use full blocks; ifs
+// used as values may sit on one line when every branch is simple.
+fn if_expr(mut p: Printer, e: EIf, is_stmt: Bool) {
+    let inline = not is_stmt and is_some(e.else_part) and simple_if(e)
+    w(mut p, "if ")
+    expr(mut p, e.cond, 0)
+    w(mut p, " ")
+    if inline {
+        inline_block(mut p, e.then_block)
+    } else {
+        block_body(mut p, e.then_block)
+    }
+    match e.else_part {
+        Some(el) => {
+            w(mut p, " else ")
+            match el {
+                If(next) => if_expr(mut p, next, is_stmt)
+                Block(b) => if inline { inline_block(mut p, b) } else { block_body(mut p, b) }
+                _ because "the parser only puts an if or a block after else" => ()
+            }
+        }
+        None => ()
+    }
+}
+
+fn simple_if(e: EIf) -> Bool {
+    if not simple_block(e.then_block) {
+        return false
+    }
+    match e.else_part {
+        Some(el) => match el {
+            If(next) => is_some(next.else_part) and simple_if(next)
+            Block(b) => simple_block(b)
+            _ because "the parser only puts an if or a block after else" => false
+        }
+        None => false
+    }
+}
+
+// simple_block says whether a block is a single expression with no blocks
+// inside it.
+fn simple_block(b: EBlock) -> Bool {
+    if len(b.stmts) != 1 {
+        return false
+    }
+    match b.stmts[0] {
+        ExprStmt(es) => not has_block(es.x)
+        _ because "only an expression can sit on one line" => false
+    }
+}
+
+fn any_block(xs: List[Expr]) -> Bool {
+    for x in xs {
+        if has_block(x) {
+            return true
+        }
+    }
+    false
+}
+
+fn any_block_arg(xs: List[Arg]) -> Bool {
+    for a in xs {
+        if has_block(a.value) {
+            return true
+        }
+    }
+    false
+}
+
+// has_block says whether e is or holds a block, if, match or anonymous
+// function.
+fn has_block(e: Expr) -> Bool {
+    match e {
+        Block(_) => true
+        If(_) => true
+        Match(_) => true
+        Lambda(_) => true
+        StrLit(s) => any_block(s.exprs)
+        ListLit(l) => any_block(l.elems)
+        TupleLit(l) => any_block(l.elems)
+        MapLit(m) => any_block(m.map_keys) or any_block(m.vals)
+        Call(c) => has_block(c.callee) or any_block_arg(c.args)
+        Field(fe) => has_block(fe.x)
+        Index(ix) => has_block(ix.x) or has_block(ix.index)
+        Unary(u) => has_block(u.x)
+        Binary(b) => has_block(b.x) or has_block(b.y)
+        Try(t) => has_block(t.x) or is_some(t.else_part) and has_block(get_or(t.else_part, t.x))
+        With(wx) => has_block(wx.x) or any_block_arg(wx.args)
+        Ok(o) => has_block(o.x)
+        Err(o) => has_block(o.x)
+        _ because "literals and names hold nothing" => false
+    }
+}
+
+fn inline_or_block(mut p: Printer, b: EBlock) {
+    if simple_block(b) {
+        inline_block(mut p, b)
+    } else {
+        block_body(mut p, b)
+    }
+}
+
+fn inline_block(mut p: Printer, b: EBlock) {
+    w(mut p, "\{ ")
+    match b.stmts[0] {
+        ExprStmt(es) => expr(mut p, es.x, 0)
+        _ because "callers check simple_block first" => ()
+    }
+    w(mut p, " \}")
+}
+
+fn end_line(e: Expr, fallback: Int) -> Int {
+    match e {
+        Block(b) => b.end_pos.line
+        Match(m) => m.end_pos.line
+        If(ifx) => match ifx.else_part {
+            Some(el) => end_line(el, fallback)
+            None => ifx.then_block.end_pos.line
+        }
+        Lambda(l) => l.body.end_pos.line
+        _ because "other expressions end on the line they started" => fallback
+    }
+}
+
+fn pattern_list(mut p: Printer, ps: List[Pattern]) {
+    for (i, a) in enumerate(ps) {
+        if i > 0 {
+            w(mut p, ", ")
+        }
+        pattern(mut p, a)
+    }
+}
+
+fn pattern(mut p: Printer, pat: Pattern) {
+    match pat {
+        Wild(_) => w(mut p, "_")
+        Bind(b) => w(mut p, nm(p, b.name))
+        Tuple(t) => {
+            w(mut p, "(")
+            pattern_list(mut p, t.elems)
+            w(mut p, ")")
+        }
+        Record(r) => {
+            w(mut p, r.name + "(")
+            for (i, fp) in enumerate(r.fields) {
+                if i > 0 {
+                    w(mut p, ", ")
+                }
+                w(mut p, fp.name + ": ")
+                pattern(mut p, fp.pat)
+            }
+            w(mut p, ")")
+        }
+        Lit(l) => expr(mut p, l.lit, 0)
+        Variant(v) => {
+            if v.qual != "" {
+                w(mut p, v.qual + ".")
+            }
+            w(mut p, v.name)
+            if len(v.args) > 0 or v.name == "ok" or v.name == "err" {
+                w(mut p, "(")
+                pattern_list(mut p, v.args)
+                w(mut p, ")")
+            }
+        }
+    }
+}
+
+// group_digits puts an underscore between each group of three digits in
+// numbers longer than four digits.
+fn group_digits(s: Str) -> Str {
+    let cs = chars(s)
+    if len(cs) <= 4 {
+        return s
+    }
+    var groups: List[Str] = []
+    var end_at = len(cs)
+    while end_at > 3 {
+        push(mut groups, join(slice(cs, end_at - 3, end_at), ""))
+        end_at = end_at - 3
+    }
+    push(mut groups, join(slice(cs, 0, end_at), ""))
+    join(reverse(groups), "_")
+}
+
+fn escape(s: Str) -> Str {
+    var out = replace(s, "\\", "\\\\")
+    out = replace(out, "\"", "\\\"")
+    out = replace(out, "\{", "\\\{")
+    out = replace(out, "\}", "\\\}")
+    out = replace(out, "\n", "\\n")
+    replace(out, "\t", "\\t")
+}
+
+fn quote(s: Str) -> Str {
+    "\"" + escape(s) + "\""
+}

@@ -1,0 +1,304 @@
+// Reading the JSON lines that a compiled test program prints, one per
+// example.
+
+enum Json {
+    Null
+    Bool(Bool)
+    Num(Str)
+    Text(Str)
+    Arr(List[Json])
+    Obj(List[(Str, Json)])
+}
+
+// RawResult is one example result as the test program prints it.
+type RawResult {
+    name: Str
+    pass: Bool
+    errors: List[Str]
+    output: Str
+}
+
+type Reader {
+    cs: List[Str]
+    i: Int
+}
+
+fn peek(r: Reader) -> Str {
+    if r.i < len(r.cs) {
+        return r.cs[r.i]
+    }
+    ""
+}
+
+fn is_space(c: Str) -> Bool {
+    c == " " or c == "\t" or c == "\n" or c == from_char_code(13)
+}
+
+fn skip_space(mut r: Reader) {
+    while r.i < len(r.cs) and is_space(r.cs[r.i]) {
+        r.i = r.i + 1
+    }
+}
+
+fn expect_char(mut r: Reader, c: Str) -> () or Str {
+    skip_space(mut r)
+    if peek(r) != c {
+        return err("expected {c} at {r.i}")
+    }
+    r.i = r.i + 1
+    ok()
+}
+
+fn hex_value(c: Str) -> Int {
+    let digits = "0123456789abcdef"
+    match index_of(digits, lower(c)) {
+        Some(n) => n
+        None => -1
+    }
+}
+
+fn read_hex4(mut r: Reader) -> Int or Str {
+    if r.i + 4 > len(r.cs) {
+        return err("short \\u escape")
+    }
+    var n = 0
+    for k in [0, 1, 2, 3] {
+        let v = hex_value(r.cs[r.i + k])
+        if v < 0 {
+            return err("bad \\u escape")
+        }
+        n = n * 16 + v
+    }
+    r.i = r.i + 4
+    ok(n)
+}
+
+fn read_text(mut r: Reader) -> Str or Str {
+    try expect_char(mut r, "\"")
+    var parts: List[Str] = []
+    while true {
+        if r.i >= len(r.cs) {
+            return err("unterminated string")
+        }
+        let c = r.cs[r.i]
+        r.i = r.i + 1
+        if c == "\"" {
+            break
+        }
+        if c != "\\" {
+            push(mut parts, c)
+            continue
+        }
+        let e = peek(r)
+        r.i = r.i + 1
+        if e == "u" {
+            var n = try read_hex4(mut r)
+            if n >= 55_296 and n < 56_320 and peek(r) == "\\" {
+                let save = r.i
+                r.i = r.i + 1
+                if peek(r) == "u" {
+                    r.i = r.i + 1
+                    let low = try read_hex4(mut r)
+                    if low >= 56_320 and low < 57_344 {
+                        n = 65_536 + (n - 55_296) * 1024 + (low - 56_320)
+                    } else {
+                        r.i = save
+                    }
+                } else {
+                    r.i = save
+                }
+            }
+            if n >= 55_296 and n < 57_344 {
+                n = 65_533
+            }
+            push(mut parts, from_char_code(n))
+            continue
+        }
+        let plain = match e {
+            "\"" => "\""
+            "\\" => "\\"
+            "/" => "/"
+            "b" => from_char_code(8)
+            "f" => from_char_code(12)
+            "n" => "\n"
+            "r" => from_char_code(13)
+            "t" => "\t"
+            _ because "JSON has no other escapes" => ""
+        }
+        if plain == "" {
+            return err("bad escape \\{e}")
+        }
+        push(mut parts, plain)
+    }
+    ok(join(parts, ""))
+}
+
+fn read_word(mut r: Reader, w: Str) -> () or Str {
+    let n = len(w)
+    if r.i + n > len(r.cs) or join(slice(r.cs, r.i, r.i + n), "") != w {
+        return err("expected {w} at {r.i}")
+    }
+    r.i = r.i + n
+    ok()
+}
+
+fn read_value(mut r: Reader) -> Json or Str {
+    skip_space(mut r)
+    let c = peek(r)
+    if c == "\"" {
+        let s = try read_text(mut r)
+        return ok(Json.Text(s))
+    }
+    if c == "t" {
+        try read_word(mut r, "true")
+        return ok(Json.Bool(true))
+    }
+    if c == "f" {
+        try read_word(mut r, "false")
+        return ok(Json.Bool(false))
+    }
+    if c == "n" {
+        try read_word(mut r, "null")
+        return ok(Json.Null)
+    }
+    if c == "[" {
+        r.i = r.i + 1
+        var items: List[Json] = []
+        skip_space(mut r)
+        if peek(r) == "]" {
+            r.i = r.i + 1
+            return ok(Json.Arr(items))
+        }
+        var more = true
+        while more {
+            let v = try read_value(mut r)
+            push(mut items, v)
+            skip_space(mut r)
+            if peek(r) == "," {
+                r.i = r.i + 1
+            } else {
+                try expect_char(mut r, "]")
+                more = false
+            }
+        }
+        return ok(Json.Arr(items))
+    }
+    if c == "\{" {
+        r.i = r.i + 1
+        var fields: List[(Str, Json)] = []
+        skip_space(mut r)
+        if peek(r) == "\}" {
+            r.i = r.i + 1
+            return ok(Json.Obj(fields))
+        }
+        var more = true
+        while more {
+            let k = try read_text(mut r)
+            try expect_char(mut r, ":")
+            let v = try read_value(mut r)
+            push(mut fields, (k, v))
+            skip_space(mut r)
+            if peek(r) == "," {
+                r.i = r.i + 1
+            } else {
+                try expect_char(mut r, "\}")
+                more = false
+            }
+        }
+        return ok(Json.Obj(fields))
+    }
+    let start = r.i
+    while r.i < len(r.cs) and contains(chars("-+.eE0123456789"), r.cs[r.i]) {
+        r.i = r.i + 1
+    }
+    if r.i == start {
+        return err("unexpected {go_char(c)} at {start}")
+    }
+    ok(Json.Num(join(slice(r.cs, start, r.i), "")))
+}
+
+fn go_char(c: Str) -> Str {
+    if c == "" {
+        return "end of input"
+    }
+    "\"" + c + "\""
+}
+
+// parse_json reads one JSON value that fills the whole of s.
+fn parse_json(s: Str) -> Json or Str {
+    var r = Reader(cs: chars(s), i: 0)
+    let v = try read_value(mut r)
+    skip_space(mut r)
+    if r.i != len(r.cs) {
+        return err("extra text after the value at {r.i}")
+    }
+    ok(v)
+}
+
+fn field(fields: List[(Str, Json)], name: Str) -> Json {
+    for f in fields {
+        let (k, v) = f
+        if k == name {
+            return v
+        }
+    }
+    Json.Null
+}
+
+fn text_of(j: Json) -> Str {
+    match j {
+        Text(s) => s
+        _ because "a missing text field is empty" => ""
+    }
+}
+
+// parse_result reads one line of example results.
+fn parse_result(line: Str) -> RawResult or Str {
+    let v = try parse_json(line)
+    let fields = match v {
+        Obj(fs) => fs
+        _ because "each line is one object" => {
+            return err("expected an object")
+        }
+    }
+    let pass = match field(fields, "pass") {
+        Bool(b) => b
+        _ because "a missing pass field means false" => false
+    }
+    var errors: List[Str] = []
+    match field(fields, "errors") {
+        Arr(items) => {
+            for item in items {
+                push(mut errors, text_of(item))
+            }
+        }
+        _ because "a missing errors field means no errors" => ()
+    }
+    ok(RawResult(
+        name: text_of(field(fields, "name")),
+        pass: pass,
+        errors: errors,
+        output: text_of(field(fields, "output")),
+    ))
+}
+
+example "a result line" {
+    let r = parse_result(
+        "\{\"name\":\"adds \\\"two\\\"\",\"line\":3,\"col\":1,\"pass\":false,\"errors\":[\"a\\nb\",\"\\u003cx\\u003e\"],\"output\":\"hi\\t\\u00e9\\n\"\}",
+    )
+    expect r == ok(RawResult(
+        name: "adds \"two\"",
+        pass: false,
+        errors: ["a\nb", "<x>"],
+        output: "hi\té\n",
+    ))
+}
+
+example "a passing line has no errors" {
+    expect parse_result("\{\"name\":\"x\",\"line\":1,\"col\":1,\"pass\":true\}") == ok(RawResult(
+        name: "x",
+        pass: true,
+        errors: [],
+        output: "",
+    ))
+}

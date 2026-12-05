@@ -1,0 +1,1621 @@
+// The checker finds type, effect and mutation errors, and records the type
+// of every expression for the code generator.
+
+use ast.{Pos, SynError, Effect, TypeExpr, TypeParam, Expr, EName, EBlock, ECall, Pattern, Stmt, SAssign, Decl, DFn, DConst, DExample, decl_span, stmt_span, expr_pos, expr_id, effect_str}
+use types.{Ty, TVar, FnTy, Named, FieldTy, VariantTy, TypeTable, t_int, t_dec, t_str, t_bool, t_unit, ty_str, is_unknown, is_invalid, is_never, is_basic, is_result, decl_params, inst_named, has_fn, holds_fn, mentions, complete, same, assignable, example_type, truth_hint, covers}
+use program.{Program, Module, sorted_modules, module_of}
+use exprs.{expr}
+use patterns.{bind_pattern, pattern, pat_str}
+use builtins.{is_builtin}
+
+const builtin_type_names = ["Int", "Dec", "Str", "Bool", "List", "Map", "Fn", "Range"]
+
+// known_effects maps every effect name to whether it takes an argument.
+const known_effects = [
+    "console": false,
+    "clock": false,
+    "random": false,
+    "fs.read": true,
+    "fs.write": true,
+    "net": true,
+    "db.read": true,
+    "db.write": true,
+    "env": true,
+    "proc": true,
+]
+
+const prelude_name = "<prelude>"
+
+type VarInfo {
+    ty: Ty
+    mutable: Bool
+    pos: Pos
+}
+
+// FnCtx is what the checker knows about the function it is inside.
+// is_lambda is set for anonymous functions; outer functions sit in
+// Checker.outer.
+type FnCtx {
+    name: Str
+    is_lambda: Bool
+    ret: Ty
+    err_t: Ty
+    effects: List[Effect]
+    used: List[Bool]
+    in_example: Bool
+    contract: Bool
+    scopes: List[Map[Str, VarInfo]]
+    missing: Map[Str, Bool]
+    loops: Int
+}
+
+// FnInfo describes a top-level function. Its key is "module.name".
+type FnInfo {
+    decl: DFn
+    ty: FnTy
+    module: Str
+    type_params: List[TVar]
+}
+
+// ConstInfo describes a top-level constant. ty is set once done.
+type ConstInfo {
+    decl: DConst
+    module: Str
+    ty: Ty
+    done: Bool
+    checking: Bool
+}
+
+// DeclInfo says where a record or enum was declared.
+type DeclInfo {
+    name: Str
+    module: Str
+    start: Pos
+}
+
+// Later is a check that waits until every record and enum has its fields
+// and variants.
+type Later {
+    module: Str
+    is_map_key: Bool
+    ty: Ty
+    pos: Pos
+}
+
+// Checker holds the checker's state, and its results. Names visible in a
+// module are kept under "module.name" keys.
+type Checker {
+    prog: Program
+    mod: Str
+    mod_path: Str
+    errs: List[SynError]
+    cur: FnCtx
+    outer: List[FnCtx]
+    tparams: Map[Str, TVar]
+    next_var: Int
+    next_decl: Int
+    types_known: Bool
+    later: List[Later]
+    checked: Map[Int, Ty]
+    mod_fns: Map[Str, Str]
+    mod_types: Map[Str, Ty]
+    mod_units: Map[Str, Bool]
+    mod_consts: Map[Str, Str]
+    prelude_types: List[Str]
+    fns: Map[Str, FnInfo]
+    consts: Map[Str, ConstInfo]
+    tt: TypeTable
+    decls: Map[Int, DeclInfo]
+    types: Map[Int, Ty]
+    lets: Map[Int, Ty]
+    type_args: Map[Int, List[Ty]]
+    methods: Map[Int, ECall]
+}
+
+fn key(m: Str, name: Str) -> Str {
+    m + "." + name
+}
+
+fn new_ctx(name: Str) -> FnCtx {
+    let none: List[Effect] = []
+    let used: List[Bool] = []
+    let scopes: List[Map[Str, VarInfo]] = []
+    FnCtx(
+        name: name,
+        is_lambda: false,
+        ret: Ty.Unknown,
+        err_t: Ty.Unknown,
+        effects: none,
+        used: used,
+        in_example: false,
+        contract: false,
+        scopes: scopes,
+        missing: [:],
+        loops: 0,
+    )
+}
+
+fn new_checker(prog: Program) -> Checker {
+    Checker(
+        prog: prog,
+        mod: prelude_name,
+        mod_path: "",
+        errs: [],
+        cur: new_ctx(""),
+        outer: [],
+        tparams: [:],
+        next_var: 0,
+        next_decl: 0,
+        types_known: false,
+        later: [],
+        checked: [:],
+        mod_fns: [:],
+        mod_types: [:],
+        mod_units: [:],
+        mod_consts: [:],
+        prelude_types: [],
+        fns: [:],
+        consts: [:],
+        tt: TypeTable(fields: [:], variants: [:], params: [:]),
+        decls: [:],
+        types: [:],
+        lets: [:],
+        type_args: [:],
+        methods: [:],
+    )
+}
+
+fn report(mut c: Checker, pos: Pos, hint: Str, msg: Str) {
+    push(mut c.errs, SynError(file: c.mod_path, pos: pos, msg: msg, hint: hint))
+}
+
+fn set_mod(mut c: Checker, name: Str) {
+    c.mod = name
+    c.mod_path = module_of(c.prog, name).path
+}
+
+fn decls_of(c: Checker, name: Str) -> List[Decl] {
+    module_of(c.prog, name).file.decls
+}
+
+// ---- looking up names in the current module ----
+
+fn fn_key(c: Checker, name: Str) -> Option[Str] {
+    get(c.mod_fns, key(c.mod, name))
+}
+
+fn fn_info(c: Checker, name: Str) -> Option[FnInfo] {
+    match get(c.mod_fns, key(c.mod, name)) {
+        Some(k) => get(c.fns, k)
+        None => Option.None
+    }
+}
+
+fn has_fn_named(c: Checker, name: Str) -> Bool {
+    contains(c.mod_fns, key(c.mod, name))
+}
+
+fn has_const_named(c: Checker, name: Str) -> Bool {
+    contains(c.mod_consts, key(c.mod, name))
+}
+
+fn type_named(c: Checker, name: Str) -> Option[Ty] {
+    get(c.mod_types, key(c.mod, name))
+}
+
+fn has_unit(c: Checker, name: Str) -> Bool {
+    contains(c.mod_units, key(c.mod, name))
+}
+
+fn prelude_type(c: Checker, name: Str) -> Ty {
+    get_or(get(c.mod_types, key(prelude_name, name)), Ty.Invalid)
+}
+
+// own_decl is the declaration id of the record or enum named name, when
+// the one visible in this module is the one declared at start here.
+fn own_decl(c: Checker, name: Str, start: Pos) -> Option[Int] {
+    let n = match type_named(c, name) {
+        Some(t) => match t {
+            RecordOf(r) => r
+            EnumOf(en) => en
+            _ because "only records and enums are declared" => {
+                return Option.None
+            }
+        }
+        None => {
+            return Option.None
+        }
+    }
+    match get(c.decls, n.decl) {
+        Some(info) => if info.module == c.mod and info.start == start { Option.Some(n.decl) } else { Option.None }
+        None => Option.None
+    }
+}
+
+// ---- checking a program ----
+
+// check_program type-checks a loaded program. The errors are in errs.
+fn check_program(prog: Program) -> Checker {
+    var c = new_checker(prog)
+    let sorted = sorted_modules(prog)
+    var all_mods = [prelude_name]
+    for m in sorted {
+        push(mut all_mods, m)
+    }
+    // Register type names and units first so declarations can refer to
+    // each other in any order.
+    for m in all_mods {
+        set_mod(mut c, m)
+        for d in decls_of(c, m) {
+            match d {
+                Record(t) => define_type(mut c, t.name, true, t.span.start)
+                EnumDecl(en) => define_type(mut c, en.name, false, en.span.start)
+                _ because "other declarations are not types" => ()
+            }
+        }
+    }
+    for d in decls_of(c, prelude_name) {
+        match d {
+            Record(t) => push(mut c.prelude_types, t.name)
+            EnumDecl(en) => push(mut c.prelude_types, en.name)
+            _ because "the prelude only declares types" => ()
+        }
+    }
+    // Type parameters are made after every type name is known, so a
+    // parameter that clashes with a type declared later is still caught.
+    for m in all_mods {
+        set_mod(mut c, m)
+        for d in decls_of(c, m) {
+            match d {
+                Record(t) => match own_decl(c, t.name, t.span.start) {
+                    Some(id) => {
+                        let tvs = type_params(mut c, t.type_params)
+                        c.tt.params[id] = tvs
+                    }
+                    None => ()
+                }
+                EnumDecl(en) => match own_decl(c, en.name, en.span.start) {
+                    Some(id) => {
+                        let tvs = type_params(mut c, en.type_params)
+                        c.tt.params[id] = tvs
+                    }
+                    None => ()
+                }
+                UnitDecl(u) => {
+                    if has_unit(c, u.name) {
+                        report(mut c, u.span.start, "", "unit {u.name} is declared twice")
+                    }
+                    c.mod_units[key(c.mod, u.name)] = true
+                }
+                _ because "other declarations have no type parameters" => ()
+            }
+        }
+    }
+    for m in sorted {
+        set_mod(mut c, m)
+        for d in decls_of(c, m) {
+            let name = match d {
+                Record(t) => t.name
+                EnumDecl(en) => en.name
+                _ because "only types can clash with built-in types" => ""
+            }
+            if contains(c.mod_types, key(prelude_name, name)) {
+                report(mut c, decl_span(d).start, "pick another name", "{name} is a built-in type")
+            }
+        }
+        for name in c.prelude_types {
+            c.mod_types[key(m, name)] = prelude_type(c, name)
+        }
+    }
+    imports(mut c, false)
+    for m in all_mods {
+        set_mod(mut c, m)
+        for d in decls_of(c, m) {
+            match d {
+                Record(t) => match own_decl(c, t.name, t.span.start) {
+                    Some(id) => {
+                        set_type_params(mut c, decl_params(c.tt, id))
+                        var seen: Map[Str, Bool] = [:]
+                        var fields: List[FieldTy] = []
+                        for f in t.fields {
+                            if contains(seen, f.name) {
+                                report(mut c, f.pos, "", "field {f.name} is declared twice")
+                            }
+                            seen[f.name] = true
+                            let ft = resolve(mut c, f.ty)
+                            push(mut fields, FieldTy(name: f.name, ty: ft))
+                        }
+                        c.tt.fields[id] = fields
+                    }
+                    None => ()
+                }
+                EnumDecl(en) => match own_decl(c, en.name, en.span.start) {
+                    Some(id) => {
+                        set_type_params(mut c, decl_params(c.tt, id))
+                        var seen: Map[Str, Bool] = [:]
+                        var variants: List[VariantTy] = []
+                        for v in en.variants {
+                            if contains(seen, v.name) {
+                                report(mut c, v.pos, "", "variant {v.name} is declared twice")
+                            }
+                            seen[v.name] = true
+                            var payload: List[Ty] = []
+                            for p in v.payload {
+                                let pt = resolve(mut c, p)
+                                push(mut payload, pt)
+                            }
+                            push(mut variants, VariantTy(name: v.name, payload: payload))
+                        }
+                        c.tt.variants[id] = variants
+                    }
+                    None => ()
+                }
+                _ because "only records and enums have fields or variants" => ()
+            }
+            c.tparams = [:]
+        }
+    }
+    c.types_known = true
+    let jobs = c.later
+    c.later = []
+    for job in jobs {
+        run_later(mut c, job)
+    }
+    for m in sorted {
+        set_mod(mut c, m)
+        for d in decls_of(c, m) {
+            match d {
+                Func(fd) => declare_fn(mut c, fd)
+                _ because "constants are declared after functions" => ()
+            }
+        }
+        for d in decls_of(c, m) {
+            match d {
+                Const(cd) => declare_const(mut c, cd)
+                _ because "functions were declared above" => ()
+            }
+        }
+    }
+    imports(mut c, true)
+    for m in sorted {
+        set_mod(mut c, m)
+        for d in decls_of(c, m) {
+            match d {
+                Const(cd) => match get(c.mod_consts, key(m, cd.name)) {
+                    Some(ck) => {
+                        let ci = c.consts[ck]
+                        if ci.module == m and ci.decl.span.start == cd.span.start {
+                            let _ = const_type(mut c, ck, cd.span.start)
+                        }
+                    }
+                    None => ()
+                }
+                _ because "only constants are checked here" => ()
+            }
+        }
+    }
+    for m in sorted {
+        set_mod(mut c, m)
+        for d in decls_of(c, m) {
+            match d {
+                Func(fd) => check_fn(mut c, fd)
+                Example(ex) => check_example(mut c, ex)
+                _ because "other declarations were checked above" => ()
+            }
+        }
+    }
+    check_main(mut c)
+    sort_by(mut c.errs, fn(e: SynError) -> Str { error_order(e) })
+    c
+}
+
+// error_order sorts errors by file, then line, then column.
+fn error_order(e: SynError) -> Str {
+    let sep = from_char_code(1)
+    e.file + sep + pad_left(str(e.pos.line), 10) + pad_left(str(e.pos.col), 10)
+}
+
+fn define_type(mut c: Checker, name: Str, is_record: Bool, pos: Pos) {
+    if contains(c.mod_types, key(c.mod, name)) {
+        report(mut c, pos, "", "type {name} is declared twice")
+        return
+    }
+    if contains(builtin_type_names, name) {
+        report(mut c, pos, "", "{name} is a built-in type name")
+        return
+    }
+    let id = c.next_decl
+    c.next_decl = id + 1
+    c.decls[id] = DeclInfo(name: name, module: c.mod, start: pos)
+    let n = Named(decl: id, name: name, module: c.mod, inst: false, args: [])
+    if is_record {
+        c.mod_types[key(c.mod, name)] = Ty.RecordOf(n)
+    } else {
+        c.mod_types[key(c.mod, name)] = Ty.EnumOf(n)
+    }
+}
+
+// type_params makes type variables for a declaration's type parameters.
+fn type_params(mut c: Checker, tps: List[TypeParam]) -> List[TVar] {
+    var out: List[TVar] = []
+    var seen: Map[Str, Bool] = [:]
+    for tp in tps {
+        if contains(seen, tp.name) {
+            report(mut c, tp.pos, "", "type parameter {tp.name} is listed twice")
+        }
+        seen[tp.name] = true
+        if contains(c.mod_types, key(c.mod, tp.name)) or contains(builtin_type_names, tp.name) {
+            report(
+                mut c,
+                tp.pos,
+                "pick a short name like T that is not a type",
+                "{tp.name} is already the name of a type",
+            )
+        }
+        c.next_var = c.next_var + 1
+        push(mut out, TVar(id: c.next_var, name: tp.name))
+    }
+    out
+}
+
+fn set_type_params(mut c: Checker, tvs: List[TVar]) {
+    c.tparams = [:]
+    for tv in tvs {
+        c.tparams[tv.name] = tv
+    }
+}
+
+// imports copies imported names into each module. Types and units are
+// imported first, functions second, after their signatures are known.
+fn imports(mut c: Checker, with_fns: Bool) {
+    for m in sorted_modules(c.prog) {
+        set_mod(mut c, m)
+        for d in decls_of(c, m) {
+            match d {
+                Use(u) => {
+                    if contains(c.prog.modules, u.module) {
+                        import_names(mut c, m, u.module, u.names, u.span.start, with_fns)
+                    }
+                }
+                _ because "only use declarations import names" => ()
+            }
+        }
+    }
+}
+
+fn import_names(mut c: Checker, m: Str, src: Str, names: List[Str], at: Pos, with_fns: Bool) {
+    for name in names {
+        var found = false
+        match get(c.mod_types, key(src, name)) {
+            Some(t) => {
+                found = true
+                if not with_fns {
+                    c.mod_types[key(m, name)] = t
+                }
+            }
+            None => ()
+        }
+        if contains(c.mod_units, key(src, name)) {
+            found = true
+            if not with_fns {
+                c.mod_units[key(m, name)] = true
+            }
+        }
+        let src_fn = match get(c.mod_fns, key(src, name)) {
+            Some(fk) => if c.fns[fk].module == src { fk } else { "" }
+            None => ""
+        }
+        let own_const = match get(c.mod_consts, key(src, name)) {
+            Some(ck) => if c.consts[ck].module == src { ck } else { "" }
+            None => ""
+        }
+        if src_fn != "" {
+            found = true
+            if with_fns {
+                if contains(c.mod_fns, key(m, name)) or contains(c.mod_consts, key(m, name)) {
+                    report(mut c, at, "", "{name} is already defined in this file")
+                }
+                c.mod_fns[key(m, name)] = src_fn
+            }
+        } else if own_const != "" {
+            found = true
+            if with_fns {
+                if contains(c.mod_consts, key(m, name)) or contains(c.mod_fns, key(m, name)) {
+                    report(mut c, at, "", "{name} is already defined in this file")
+                }
+                c.mod_consts[key(m, name)] = own_const
+            }
+        } else if with_fns and not found {
+            report(mut c, at, "", "module {src} has no {name}")
+        }
+    }
+}
+
+// ---- types written in the source ----
+
+fn resolve_opt(mut c: Checker, te: Option[TypeExpr]) -> Ty {
+    match te {
+        Some(t) => resolve(mut c, t)
+        None => t_unit
+    }
+}
+
+fn resolve(mut c: Checker, te: TypeExpr) -> Ty {
+    let name = te.name
+    if name == "()" {
+        return t_unit
+    }
+    if name == "or" {
+        let ok_t = resolve(mut c, te.args[0])
+        let err_t = resolve(mut c, te.args[1])
+        return Ty.ResultOf(ok_t, err_t)
+    }
+    if name == "Int" or name == "Dec" {
+        if len(te.args) == 0 {
+            return Ty.Basic(name, "")
+        }
+        if len(te.args) != 1 or len(te.args[0].args) != 0 {
+            report(mut c, te.pos, "", "{name} takes one unit, like {name}[usd]")
+            return Ty.Invalid
+        }
+        let u = te.args[0].name
+        if not has_unit(c, u) {
+            report(mut c, te.args[0].pos, "declare it with: unit " + u, "unknown unit {u}")
+            return Ty.Invalid
+        }
+        return Ty.Basic(name, u)
+    }
+    if name == "Str" or name == "Bool" {
+        if len(te.args) > 0 {
+            report(mut c, te.pos, "", "{name} does not take type arguments")
+        }
+        return Ty.Basic(name, "")
+    }
+    if name == "List" {
+        if len(te.args) != 1 {
+            report(mut c, te.pos, "", "List takes one type, like List[Int]")
+            return Ty.Invalid
+        }
+        return Ty.ListOf(resolve(mut c, te.args[0]))
+    }
+    if name == "tuple" {
+        var elems: List[Ty] = []
+        for a in te.args {
+            let at = resolve(mut c, a)
+            push(mut elems, at)
+        }
+        return Ty.TupleOf(elems)
+    }
+    if name == "Map" {
+        if len(te.args) != 2 {
+            report(mut c, te.pos, "", "Map takes two types, like Map[Str, Int]")
+            return Ty.Invalid
+        }
+        var k = resolve(mut c, te.args[0])
+        if has_fn(k) {
+            report(
+                mut c,
+                te.args[0].pos,
+                "",
+                "a map key cannot be a function type, but this is {ty_str(k)}",
+            )
+            k = Ty.Invalid
+        } else {
+            when_types_known(
+                mut c,
+                Later(module: c.mod, is_map_key: true, ty: k, pos: te.args[0].pos),
+            )
+        }
+        let v = resolve(mut c, te.args[1])
+        return Ty.MapOf(k, v)
+    }
+    if name == "Fn" {
+        let ret = resolve_opt(mut c, te.ret)
+        var params: List[Ty] = []
+        for a in te.args {
+            let at = resolve(mut c, a)
+            push(mut params, at)
+        }
+        effect_list(mut c, te.effects)
+        let muts: List[Bool] = []
+        return Ty.FnOf(FnTy(params: params, muts: muts, ret: ret, effects: te.effects))
+    }
+    match get(c.tparams, name) {
+        Some(tv) => {
+            if len(te.args) > 0 {
+                report(
+                    mut c,
+                    te.pos,
+                    "",
+                    "{name} is a type parameter; it does not take type arguments",
+                )
+            }
+            return Ty.Var(tv)
+        }
+        None => ()
+    }
+    match type_named(c, name) {
+        Some(t) => {
+            let n = match t {
+                RecordOf(r) => r
+                EnumOf(en) => en
+                _ because "only records and enums are named types" => {
+                    return t
+                }
+            }
+            let params = decl_params(c.tt, n.decl)
+            if len(params) == 0 {
+                if len(te.args) > 0 {
+                    report(mut c, te.pos, "", "{name} does not take type arguments")
+                }
+                return t
+            }
+            if len(te.args) != len(params) {
+                var names: List[Str] = []
+                for p in params {
+                    push(mut names, p.name)
+                }
+                let sep = ", "
+                report(
+                    mut c,
+                    te.pos,
+                    "write it like {name}[{join(names, sep)}]",
+                    "{name} takes {len(params)} type argument(s), but got {len(te.args)}",
+                )
+                return Ty.Invalid
+            }
+            var args: List[Ty] = []
+            for a in te.args {
+                let at = resolve(mut c, a)
+                let _ = type_arg_ok(mut c, at, a.pos)
+                push(mut args, at)
+            }
+            return match t {
+                RecordOf(r) => Ty.RecordOf(inst_named(r, args))
+                _ because "the other named types are enums" => Ty.EnumOf(inst_named(n, args))
+            }
+        }
+        None => ()
+    }
+    let low = lower(name)
+    var hint = ""
+    if contains(["int", "integer", "i64", "number"], low) {
+        hint = "did you mean Int?"
+    } else if contains(["string", "str"], low) {
+        hint = "did you mean Str?"
+    } else if contains(["bool", "boolean"], low) {
+        hint = "did you mean Bool?"
+    } else if contains(["float", "double", "f64", "decimal"], low) {
+        hint = "Glass has no floats; use Dec for exact decimals"
+    }
+    report(mut c, te.pos, hint, "unknown type {name}")
+    Ty.Invalid
+}
+
+// when_types_known runs a check now if every type is complete, or else
+// once it is.
+fn when_types_known(mut c: Checker, job: Later) {
+    if c.types_known {
+        run_later(mut c, job)
+    } else {
+        push(mut c.later, job)
+    }
+}
+
+fn run_later(mut c: Checker, job: Later) {
+    let saved = c.mod
+    set_mod(mut c, job.module)
+    if holds_fn(c.tt, job.ty) {
+        if job.is_map_key {
+            report(
+                mut c,
+                job.pos,
+                "",
+                "a map key cannot hold a function, but {ty_str(job.ty)} does",
+            )
+        } else {
+            report(
+                mut c,
+                job.pos,
+                "",
+                "a type argument cannot hold a function, but {ty_str(job.ty)} does",
+            )
+        }
+    }
+    set_mod(mut c, saved)
+}
+
+// type_arg_ok reports an error when a type argument holds a function.
+// Generic code may compare and print its values, which functions do not
+// allow.
+fn type_arg_ok(mut c: Checker, t: Ty, pos: Pos) -> Bool {
+    if has_fn(t) {
+        report(mut c, pos, "", "a type argument cannot be a function type, but this is {ty_str(t)}")
+        return false
+    }
+    when_types_known(mut c, Later(module: c.mod, is_map_key: false, ty: t, pos: pos))
+    true
+}
+
+// ---- declarations ----
+
+fn declare_fn(mut c: Checker, d: DFn) {
+    if has_fn_named(c, d.name) {
+        report(mut c, d.span.start, "", "function {d.name} is declared twice")
+        return
+    }
+    if is_builtin(d.name) {
+        report(mut c, d.span.start, "", "{d.name} is a built-in function")
+        return
+    }
+    let tvs = type_params(mut c, d.type_params)
+    set_type_params(mut c, tvs)
+    var params: List[Ty] = []
+    var muts: List[Bool] = []
+    for p in d.params {
+        let pt = resolve(mut c, p.ty)
+        push(mut params, pt)
+        push(mut muts, p.is_mut)
+    }
+    var ret = resolve_opt(mut c, d.ret)
+    match d.err_type {
+        Some(et) => {
+            let ert = resolve(mut c, et)
+            ret = Ty.ResultOf(ret, ert)
+        }
+        None => ()
+    }
+    let ft = FnTy(params: params, muts: muts, ret: ret, effects: d.effects)
+    for tv in tvs {
+        if not mentions(Ty.FnOf(ft), tv) {
+            report(
+                mut c,
+                d.span.start,
+                "remove it, or use it in a parameter type",
+                "type parameter {tv.name} is not used by any parameter or the result of {d.name}",
+            )
+        }
+    }
+    effect_list(mut c, d.effects)
+    let k = key(c.mod, d.name)
+    c.fns[k] = FnInfo(decl: d, ty: ft, module: c.mod, type_params: tvs)
+    c.mod_fns[k] = k
+    c.tparams = [:]
+}
+
+// effect_list reports unknown or repeated effects in a uses list.
+fn effect_list(mut c: Checker, effects: List[Effect]) {
+    var seen: Map[Str, Bool] = [:]
+    for e in effects {
+        match get(known_effects, e.name) {
+            Some(takes_arg) => if e.arg != "" and not takes_arg {
+                report(mut c, e.pos, "", "{e.name} does not take an argument")
+            }
+            None => report(
+                mut c,
+                e.pos,
+                "known effects: console, clock, random, fs.read, fs.write, net, db.read, db.write, env, proc",
+                "unknown effect {e.name}",
+            )
+        }
+        let s = effect_str(e)
+        if contains(seen, s) {
+            report(mut c, e.pos, "", "{s} is listed twice")
+        }
+        seen[s] = true
+    }
+}
+
+fn declare_const(mut c: Checker, d: DConst) {
+    if has_const_named(c, d.name) {
+        report(mut c, d.span.start, "", "constant {d.name} is declared twice")
+        return
+    }
+    if has_fn_named(c, d.name) or is_builtin(d.name) {
+        report(
+            mut c,
+            d.span.start,
+            "pick a different name",
+            "{d.name} is already the name of a function",
+        )
+        return
+    }
+    let k = key(c.mod, d.name)
+    c.consts[k] = ConstInfo(decl: d, module: c.mod, ty: Ty.Unknown, done: false, checking: false)
+    c.mod_consts[k] = k
+}
+
+// const_type checks a constant the first time it is needed and returns its
+// type. pos is where it was needed, for the error when a constant is built
+// from itself.
+fn const_type(mut c: Checker, ck: Str, pos: Pos) -> Ty {
+    let ci = c.consts[ck]
+    if ci.done {
+        return ci.ty
+    }
+    let d = ci.decl
+    if ci.checking {
+        report(mut c, pos, "", "constant {d.name} is built from itself")
+        return Ty.Invalid
+    }
+    c.consts[ck] = ci with (checking: true)
+    let saved_mod = c.mod
+    let saved_cur = c.cur
+    let saved_outer = c.outer
+    let saved_tparams = c.tparams
+    set_mod(mut c, ci.module)
+    c.tparams = [:]
+    var ctx = new_ctx("constant " + d.name)
+    push(mut ctx.scopes, [:])
+    c.cur = ctx
+    c.outer = []
+    let has_want = is_some(d.ty)
+    let want = match d.ty {
+        Some(te) => resolve(mut c, te)
+        None => Ty.Unknown
+    }
+    var t = Ty.Invalid
+    if plain_data(mut c, d.value) {
+        t = expr(mut c, d.value, want)
+        if has_want {
+            if not assignable(t, want) {
+                report(
+                    mut c,
+                    expr_pos(d.value),
+                    "",
+                    "{d.name} is declared as {ty_str(want)} but the value is {ty_str(t)}",
+                )
+            }
+            t = want
+        } else if not complete(t) {
+            report(
+                mut c,
+                d.span.start,
+                "add a type: const {d.name}: {example_type(t)} = ...",
+                "cannot tell the full type of {d.name} from {ty_str(t)}",
+            )
+            t = Ty.Invalid
+        }
+        if holds_fn(c.tt, t) {
+            report(
+                mut c,
+                d.span.start,
+                "",
+                "a constant cannot hold a function, but {d.name} is {ty_str(t)}",
+            )
+            t = Ty.Invalid
+        }
+    }
+    set_mod(mut c, saved_mod)
+    c.cur = saved_cur
+    c.outer = saved_outer
+    c.tparams = saved_tparams
+    c.consts[ck] = c.consts[ck] with (ty: t, done: true, checking: false)
+    t
+}
+
+fn not_plain(mut c: Checker, e: Expr, what: Str) -> Bool {
+    report(
+        mut c,
+        expr_pos(e),
+        "compute it in a function instead",
+        "a constant holds plain data, so it cannot {what}",
+    )
+    false
+}
+
+fn all_plain(mut c: Checker, xs: List[Expr]) -> Bool {
+    for x in xs {
+        if not plain_data(mut c, x) {
+            return false
+        }
+    }
+    true
+}
+
+// plain_data reports an error and returns false when a constant's value
+// does more than build data. A constant is read like a literal, so it may
+// use literals, other constants, operators, and records, enum cases,
+// lists, maps and tuples built from them, but not calls or control flow.
+fn plain_data(mut c: Checker, e: Expr) -> Bool {
+    match e {
+        IntLit(_) => true
+        DecLit(_) => true
+        BoolLit(_) => true
+        UnitLit(_) => true
+        StrLit(s) => all_plain(mut c, s.exprs)
+        Name(n) => {
+            if not has_const_named(c, n.name) and (has_fn_named(c, n.name) or is_builtin(n.name)) {
+                return not_plain(mut c, e, "hold a function")
+            }
+            true
+        }
+        ListLit(l) => all_plain(mut c, l.elems)
+        TupleLit(l) => all_plain(mut c, l.elems)
+        MapLit(m) => all_plain(mut c, m.map_keys) and all_plain(mut c, m.vals)
+        Unary(u) => all_plain(mut c, [u.x])
+        Binary(b) => all_plain(mut c, [b.x, b.y])
+        Field(f) => all_plain(mut c, [f.x])
+        Index(ix) => all_plain(mut c, [ix.x, ix.index])
+        Ok(o) => all_plain(mut c, [o.x])
+        Err(o) => all_plain(mut c, [o.x])
+        With(wx) => {
+            for a in wx.args {
+                if not plain_data(mut c, a.value) {
+                    return false
+                }
+            }
+            all_plain(mut c, [wx.x])
+        }
+        Call(call) => {
+            let builds = match call.callee {
+                Name(n) => match type_named(c, n.name) {
+                    Some(t) => match t {
+                        RecordOf(_) => true
+                        _ because "only records are built by name" => false
+                    }
+                    None => false
+                }
+                Field(f) => match f.x {
+                    Name(n) => match type_named(c, n.name) {
+                        Some(t) => match t {
+                            EnumOf(_) => true
+                            _ because "only enum cases are built with a dot" => false
+                        }
+                        None => false
+                    }
+                    _ because "a field of something else is a function" => false
+                }
+                _ because "other callees are functions" => false
+            }
+            if not builds {
+                return not_plain(mut c, e, "call functions")
+            }
+            for a in call.args {
+                if not plain_data(mut c, a.value) {
+                    return false
+                }
+            }
+            true
+        }
+        If(_) => not_plain(mut c, e, "use if")
+        Match(_) => not_plain(mut c, e, "use match")
+        Block(_) => not_plain(mut c, e, "use a block")
+        Lambda(_) => not_plain(mut c, e, "hold a function")
+        Try(_) => not_plain(mut c, e, "use try")
+    }
+}
+
+// ---- scopes ----
+
+fn push_scope(mut c: Checker) {
+    push(mut c.cur.scopes, [:])
+}
+
+fn pop_scope(mut c: Checker) {
+    let _ = pop(mut c.cur.scopes)
+}
+
+fn define(mut c: Checker, name: Str, t: Ty, mutable: Bool, pos: Pos) {
+    if name == "_" {
+        return
+    }
+    if has_fn_named(c, name) or is_builtin(name) {
+        report(mut c, pos, "pick a different name", "{name} is already the name of a function")
+    }
+    if has_const_named(c, name) {
+        report(mut c, pos, "pick a different name", "{name} is already the name of a constant")
+    }
+    let (prev, _) = lookup(c, name)
+    match prev {
+        Some(v) => report(
+            mut c,
+            pos,
+            "pick a new name so readers never have to guess which one is meant",
+            "{name} is already defined on line {v.pos.line}; Glass does not allow shadowing",
+        )
+
+        None => ()
+    }
+    let n = len(c.cur.scopes)
+    c.cur.scopes[n - 1][name] = VarInfo(ty: t, mutable: mutable, pos: pos)
+}
+
+fn find_in(ctx: FnCtx, name: Str) -> Option[VarInfo] {
+    var i = len(ctx.scopes) - 1
+    while i >= 0 {
+        match get(ctx.scopes[i], name) {
+            Some(v) => {
+                return Option.Some(v)
+            }
+            None => ()
+        }
+        i = i - 1
+    }
+    Option.None
+}
+
+// lookup finds a variable. The bool is true when it belongs to an outer
+// function, seen from inside an anonymous function.
+fn lookup(c: Checker, name: Str) -> (Option[VarInfo], Bool) {
+    let here = find_in(c.cur, name)
+    if is_some(here) {
+        return (here, false)
+    }
+    var i = len(c.outer) - 1
+    while i >= 0 {
+        let found = find_in(c.outer[i], name)
+        if is_some(found) {
+            return (found, true)
+        }
+        i = i - 1
+    }
+    (Option.None, false)
+}
+
+fn lookup_var(c: Checker, name: Str) -> Option[VarInfo] {
+    let (v, _) = lookup(c, name)
+    v
+}
+
+// ---- functions ----
+
+fn own_fn(c: Checker, d: DFn) -> Option[FnInfo] {
+    match fn_info(c, d.name) {
+        Some(info) => if info.module == c.mod and info.decl.span.start == d.span.start { Option.Some(
+            info,
+        ) } else { Option.None }
+        None => Option.None
+    }
+}
+
+fn check_fn(mut c: Checker, d: DFn) {
+    let info = match own_fn(c, d) {
+        Some(i) => i
+        None => {
+            return
+        }
+    }
+    let ft = info.ty
+    set_type_params(mut c, info.type_params)
+    var ctx = new_ctx(d.name)
+    ctx.effects = d.effects
+    ctx.used = fill(len(d.effects), false)
+    ctx.ret = ft.ret
+    match ft.ret {
+        ResultOf(_, e) => if is_some(d.err_type) {
+            ctx.err_t = e
+        }
+        _ because "only results have an error type" => ()
+    }
+    c.cur = ctx
+    c.outer = []
+    push_scope(mut c)
+    for (i, p) in enumerate(d.params) {
+        define(mut c, p.name, ft.params[i], p.is_mut, p.pos)
+    }
+    // Contracts are pure: they cannot use effects.
+    c.cur.contract = true
+    for n in d.needs_list {
+        let _ = expect_type(mut c, n, t_bool, "a needs condition")
+    }
+    c.cur.contract = false
+
+    let bt = block(mut c, d.body, ft.ret)
+    if not assignable(bt, ft.ret) {
+        var pos = d.body.end_pos
+        let n = len(d.body.stmts)
+        if n > 0 {
+            pos = stmt_span(d.body.stmts[n - 1]).start
+        }
+        var hint = ""
+        match ft.ret {
+            ResultOf(o, _) => if assignable(bt, o) {
+                hint = "wrap the value: ok(...)"
+            }
+            _ because "only results can be wrapped" => ()
+        }
+        if is_result(bt) and is_basic(ft.ret, "()") {
+            report(
+                mut c,
+                pos,
+                "handle it with try, or match on ok(...) and err(...)",
+                "this result can be an error, and it is ignored",
+            )
+        } else {
+            report(
+                mut c,
+                pos,
+                hint,
+                "{d.name} should return {ty_str(ft.ret)} but its body gives {ty_str(bt)}",
+            )
+        }
+    }
+
+    if len(d.gives_list) > 0 {
+        c.cur.contract = true
+        push_scope(mut c)
+        define(mut c, "result", ft.ret, false, d.span.start)
+        for g in d.gives_list {
+            push_scope(mut c)
+            match g.pat {
+                Some(pat) => pattern(mut c, pat, ft.ret)
+                None => ()
+            }
+            let _ = expect_type(mut c, g.cond, t_bool, "a gives condition")
+            pop_scope(mut c)
+        }
+        pop_scope(mut c)
+    }
+    pop_scope(mut c)
+
+    for (i, e) in enumerate(d.effects) {
+        if not contains(known_effects, e.name) or contains(c.cur.missing, e.name) {
+            continue
+        }
+        if not c.cur.used[i] {
+            let s = effect_str(e)
+            report(
+                mut c,
+                e.pos,
+                "remove it, so the signature only lists what the function really does",
+                "{d.name} lists uses {s}, but nothing in it needs {s}",
+            )
+        }
+    }
+    c.cur = new_ctx("")
+    c.tparams = [:]
+}
+
+// check_main checks the shape of the entry file's main. It may take the
+// program's arguments, so reading them shows in its signature, and it may
+// return an Int to set the exit code.
+fn check_main(mut c: Checker) {
+    let entry = c.prog.entry
+    let fi = match get(c.mod_fns, key(entry, "main")) {
+        Some(k) => c.fns[k]
+        None => {
+            return
+        }
+    }
+    if fi.module != entry {
+        return
+    }
+    set_mod(mut c, entry)
+    let d = fi.decl
+    if len(fi.type_params) > 0 {
+        report(mut c, d.span.start, "", "fn main cannot be generic")
+    }
+    let args_ok = len(d.params) == 0 or len(d.params) == 1 and not d.params[0].is_mut and same(
+        fi.ty.params[0],
+        Ty.ListOf(t_str),
+    )
+    if not args_ok {
+        report(
+            mut c,
+            d.span.start,
+            "write fn main(args: List[Str]) to read the program's arguments",
+            "fn main takes no parameters, or one List[Str] that holds the program's arguments",
+        )
+    }
+    let ret = match fi.ty.ret {
+        ResultOf(o, _) => o
+        _ because "a plain return type is checked as it is" => fi.ty.ret
+    }
+    let ret_ok = match ret {
+        Basic(name, unit_name) => unit_name == "" and (name == "()" or name == "Int")
+        _ because "main returns (), Int, or a result of one" => false
+    }
+    if not ret_ok {
+        report(
+            mut c,
+            d.span.start,
+            "return Int to set the exit code, or () when there is none",
+            "fn main returns (), or an Int exit code, maybe with an error, but this one returns {ty_str(fi.ty.ret)}",
+        )
+    }
+}
+
+fn check_example(mut c: Checker, d: DExample) {
+    var ctx = new_ctx("example")
+    ctx.in_example = true
+    c.cur = ctx
+    c.outer = []
+    push_scope(mut c)
+    let _ = block(mut c, d.body, Ty.Unknown)
+    pop_scope(mut c)
+    c.cur = new_ctx("")
+}
+
+// ---- effects ----
+
+// use_effect records that the current function needs req.
+fn use_effect(mut c: Checker, req: Effect, pos: Pos, via: Str) {
+    if c.cur.in_example {
+        return
+    }
+    var show = req
+    if show.arg == "*" {
+        show.arg = ""
+    }
+    let shown = effect_str(show)
+    if c.cur.contract {
+        report(
+            mut c,
+            pos,
+            "contracts must be pure checks",
+            "needs and gives conditions cannot use effects, but {via} uses {effect_str(req)}",
+        )
+        return
+    }
+    var found = false
+    for (i, d) in enumerate(c.cur.effects) {
+        if covers(d, req) {
+            c.cur.used[i] = true
+            found = true
+        }
+    }
+    if found {
+        return
+    }
+    c.cur.missing[req.name] = true
+    if c.cur.is_lambda {
+        report(
+            mut c,
+            pos,
+            "list it: fn(...) -> T uses {shown} \{ ... \}",
+            "this anonymous function calls {via}, which uses {shown}, but does not list it",
+        )
+        return
+    }
+    let name = c.cur.name
+    report(
+        mut c,
+        pos,
+        "add it to the signature: uses {shown}",
+        "{name} calls {via}, which uses {shown}, but {name} does not list it",
+    )
+}
+
+// ---- statements ----
+
+// block checks a block and returns its type. want is the expected type of
+// its value, used to fill in things like ok(...) and [].
+fn block(mut c: Checker, b: EBlock, want: Ty) -> Ty {
+    push_scope(mut c)
+    var t = t_unit
+    let n = len(b.stmts)
+    for (i, s) in enumerate(b.stmts) {
+        let last = i == n - 1
+        var done = false
+        if last {
+            match s {
+                ExprStmt(es) => {
+                    t = expr(mut c, es.x, want)
+                    done = true
+                }
+                _ because "other statements are checked below" => ()
+            }
+        }
+        if not done {
+            if stmt(mut c, s) {
+                t = Ty.Never
+            } else if last {
+                t = t_unit
+            }
+        }
+    }
+    pop_scope(mut c)
+    t
+}
+
+// stmt checks a statement and says whether it never finishes.
+fn stmt(mut c: Checker, s: Stmt) -> Bool {
+    match s {
+        Let(l) => {
+            let has_want = is_some(l.ty)
+            let want = match l.ty {
+                Some(te) => resolve(mut c, te)
+                None => Ty.Unknown
+            }
+            let name = match l.pat {
+                Some(pt) => pat_str(Pattern.Tuple(pt))
+                None => l.name
+            }
+            var t = expr(mut c, l.value, want)
+            if has_want {
+                if not assignable(t, want) {
+                    report(
+                        mut c,
+                        expr_pos(l.value),
+                        "",
+                        "{name} is declared as {ty_str(want)} but the value is {ty_str(t)}",
+                    )
+                }
+                t = want
+            } else if not complete(t) {
+                report(
+                    mut c,
+                    l.span.start,
+                    "add a type: let {name}: {example_type(t)} = ...",
+                    "cannot tell the full type of {name} from {ty_str(t)}",
+                )
+                t = Ty.Invalid
+            }
+            if is_never(t) or is_basic(t, "()") {
+                report(mut c, l.span.start, "", "{name} would have no value")
+            }
+            c.lets[l.id] = t
+            match l.pat {
+                Some(pt) => bind_pattern(mut c, Pattern.Tuple(pt), t, l.is_var, "let")
+                None => define(mut c, l.name, t, l.is_var, l.span.start)
+            }
+            false
+        }
+        Assign(a) => {
+            assign(mut c, a)
+            false
+        }
+        Return(r) => {
+            if c.cur.in_example {
+                report(mut c, r.span.start, "", "examples cannot return")
+                return true
+            }
+            let ret = c.cur.ret
+            match r.value {
+                Some(v) => {
+                    let t = expr(mut c, v, ret)
+                    if is_unknown(ret) {
+                        return true
+                    }
+                    if not assignable(t, ret) {
+                        var hint = ""
+                        match ret {
+                            ResultOf(o, _) => if assignable(t, o) {
+                                hint = "wrap the value: return ok(...)"
+                            }
+                            _ because "only results can be wrapped" => ()
+                        }
+                        report(
+                            mut c,
+                            expr_pos(v),
+                            hint,
+                            "should return {ty_str(ret)} but this is {ty_str(t)}",
+                        )
+                    }
+                }
+                None => if not is_basic(ret, "()") {
+                    report(mut c, r.span.start, "", "this function must return {ty_str(ret)}")
+                }
+            }
+            true
+        }
+        For(fs) => {
+            let it = expr(mut c, fs.iter, Ty.Unknown)
+            var elem = Ty.Invalid
+            match it {
+                ListOf(el) => {
+                    elem = el
+                }
+                MapOf(_, _) => report(
+                    mut c,
+                    expr_pos(fs.iter),
+                    "loop over keys(m), values(m) or entries(m), which keep the order the keys were added",
+                    "for cannot loop over a map directly",
+                )
+
+                _ because "a range gives Int, and anything else is an error" => if is_basic(
+                    it,
+                    "Range",
+                ) {
+                    elem = t_int
+                } else if not is_invalid(it) {
+                    report(
+                        mut c,
+                        expr_pos(fs.iter),
+                        "",
+                        "for needs a List or a range like 0..n, not {ty_str(it)}",
+                    )
+                }
+            }
+            push_scope(mut c)
+            match fs.pat {
+                Some(pt) => bind_pattern(mut c, Pattern.Tuple(pt), elem, false, "for")
+                None => define(mut c, fs.name, elem, false, fs.span.start)
+            }
+            c.cur.loops = c.cur.loops + 1
+            let _ = block(mut c, fs.body, Ty.Unknown)
+            c.cur.loops = c.cur.loops - 1
+            pop_scope(mut c)
+            false
+        }
+        While(ws) => {
+            cond(mut c, ws.cond, "while")
+            c.cur.loops = c.cur.loops + 1
+            let _ = block(mut c, ws.body, Ty.Unknown)
+            c.cur.loops = c.cur.loops - 1
+            false
+        }
+        Break(sp) => loop_exit(mut c, sp.start, "break")
+        Continue(sp) => loop_exit(mut c, sp.start, "continue")
+        Expect(ex) => {
+            if not c.cur.in_example {
+                report(
+                    mut c,
+                    ex.span.start,
+                    "use needs or gives for checks inside functions",
+                    "expect only works inside example blocks",
+                )
+            }
+            let _ = expect_type(mut c, ex.cond, t_bool, "expect")
+            false
+        }
+        ExprStmt(es) => {
+            let t = expr(mut c, es.x, Ty.Unknown)
+            if is_result(t) {
+                report(
+                    mut c,
+                    es.span.start,
+                    "handle it with try, or match on ok(...) and err(...)",
+                    "this result can be an error, and it is ignored",
+                )
+            }
+            is_never(t)
+        }
+    }
+}
+
+fn loop_exit(mut c: Checker, start: Pos, word: Str) -> Bool {
+    if c.cur.loops == 0 {
+        var hint = ""
+        if c.cur.is_lambda {
+            hint = "an anonymous function cannot leave the loop around it; use a for loop instead of map or filter"
+        }
+        report(mut c, start, hint, "{word} only works inside a for or while loop")
+    }
+    true
+}
+
+fn assign(mut c: Checker, s: SAssign) {
+    let root = match root_name(s.target) {
+        Some(n) => n
+        None => {
+            report(
+                mut c,
+                expr_pos(s.target),
+                "",
+                "you can only assign to a variable, or a field or element of one",
+            )
+            return
+        }
+    }
+    let (found, captured) = lookup(c, root.name)
+    match found {
+        Some(v) => if captured {
+            report(
+                mut c,
+                root.pos,
+                "anonymous functions can read outer variables but not change them",
+                "cannot change {root.name} from inside an anonymous function",
+            )
+        } else if not v.mutable {
+            report(
+                mut c,
+                root.pos,
+                "declare it with var {root.name} = ... if it needs to change",
+                "{root.name} cannot be changed because it was declared with let",
+            )
+        }
+        None => {
+            if has_const_named(c, root.name) {
+                report(
+                    mut c,
+                    root.pos,
+                    "copy it into a variable first: var x = {root.name}",
+                    "{root.name} is a constant, so it cannot change",
+                )
+            } else {
+                report(mut c, root.pos, "", "unknown variable {root.name}")
+            }
+            return
+        }
+    }
+    let t = expr(mut c, s.target, Ty.Unknown)
+    map_in_target(mut c, s.target, true)
+    let vt = expr(mut c, s.value, t)
+    if not assignable(vt, t) {
+        report(
+            mut c,
+            expr_pos(s.value),
+            "",
+            "cannot assign {ty_str(vt)} to something of type {ty_str(t)}",
+        )
+    }
+}
+
+// map_in_target reports a map lookup inside an assignment target, like
+// m[k].x = 1 or m[k][0] = 1. Only the outermost step may be a map key:
+// m[k] = v. Changing a value inside a map in place would hide whether the
+// key was there.
+fn map_in_target(mut c: Checker, e: Expr, outer: Bool) {
+    match e {
+        Field(f) => map_in_target(mut c, f.x, false)
+        Index(ix) => {
+            let xt = get_or(get(c.types, expr_id(ix.x)), Ty.Unknown)
+            match xt {
+                MapOf(_, _) => if not outer {
+                    report(
+                        mut c,
+                        ix.pos,
+                        "copy the value out with let, change it, then put it back with m[k] = v",
+                        "cannot change a value inside a map in place",
+                    )
+                    return
+                }
+                _ because "only maps are a problem" => ()
+            }
+            map_in_target(mut c, ix.x, false)
+        }
+        _ because "other targets hold no steps" => ()
+    }
+}
+
+// same_literal says whether two map keys are the same plain literal.
+fn same_literal(a: Expr, b: Expr) -> Bool {
+    match (a, b) {
+        (IntLit(x), IntLit(y)) => replace(x.text, "_", "") == replace(y.text, "_", "") and x.unit_name == y.unit_name
+        (BoolLit(x), BoolLit(y)) => x.value == y.value
+        (StrLit(x), StrLit(y)) => {
+            if len(x.exprs) > 0 or len(y.exprs) > 0 or len(x.parts) != len(y.parts) {
+                return false
+            }
+            for (i, p) in enumerate(x.parts) {
+                if p.text != y.parts[i].text {
+                    return false
+                }
+            }
+            true
+        }
+        _ because "only plain literals can be compared here" => false
+    }
+}
+
+fn root_name(e: Expr) -> Option[EName] {
+    match e {
+        Name(n) => Option.Some(n)
+        Field(f) => root_name(f.x)
+        Index(ix) => root_name(ix.x)
+        _ because "other expressions have no variable at the root" => Option.None
+    }
+}
+
+// ---- small expression helpers ----
+
+fn expect_type(mut c: Checker, e: Expr, want: Ty, what: Str) -> Ty {
+    let t = expr(mut c, e, want)
+    if not assignable(t, want) {
+        var hint = ""
+        if is_basic(want, "Bool") {
+            hint = truth_hint(t)
+        }
+        report(mut c, expr_pos(e), hint, "{what} needs {ty_str(want)}, not {ty_str(t)}")
+    }
+    t
+}
+
+fn cond(mut c: Checker, e: Expr, what: Str) {
+    let _ = expect_type(mut c, e, t_bool, what)
+}
+
+fn unit_ok(mut c: Checker, unit_name: Str, pos: Pos) -> Bool {
+    if unit_name == "" or has_unit(c, unit_name) {
+        return true
+    }
+    report(
+        mut c,
+        pos,
+        "declare it at the top of the file: unit " + unit_name,
+        "unknown unit {unit_name}",
+    )
+    false
+}

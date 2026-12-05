@@ -1,0 +1,205 @@
+// Loading a program: the entry file and every file it imports with use.
+
+use ast.{File, SynError, Pos, Decl, decl_span}
+use parser.{parse_file}
+use paths.{path_dir, path_base, path_join, trim_ext}
+use text.{go_quote}
+
+// prelude_lines hold the types every program can use without importing
+// them: Option, and the error enums that built-in functions return.
+const prelude_lines = [
+    "enum Option[T] \{",
+    "\tSome(T)",
+    "\tNone",
+    "\}",
+    "",
+    "enum IoError \{",
+    "\tNotFound(Str)",
+    "\tDenied(Str)",
+    "\tFailed(Str)",
+    "\}",
+    "",
+    "enum NetError \{",
+    "\tOffline",
+    "\tStatus(Int)",
+    "\tFailed(Str)",
+    "\}",
+    "",
+    "enum ParseError \{",
+    "\tInvalid(Str)",
+    "\}",
+    "",
+    "enum DbError \{",
+    "\tMissing(Str)",
+    "\}",
+    "",
+    "enum ProcError \{",
+    "\tNotFound(Str)",
+    "\tDenied(Str)",
+    "\tFailed(Str)",
+    "\}",
+    "",
+    "type ProcOutput \{",
+    "\tcode: Int",
+    "\tstdout: Str",
+    "\tstderr: Str",
+    "\}",
+    "",
+]
+
+// Module is one .glass file in a program. name is the file name without
+// .glass.
+type Module {
+    name: Str
+    path: Str
+    file: File
+}
+
+// Program is a set of modules loaded from one entry file. next_id is the
+// last node id in use. Nodes made later take the ids after it.
+type Program {
+    entry: Str
+    modules: Map[Str, Module]
+    prelude: Module
+    next_id: Int
+}
+
+fn prelude_source() -> Str {
+    join(prelude_lines, "\n")
+}
+
+// sorted_modules lists module names in a stable order, entry first.
+fn sorted_modules(prog: Program) -> List[Str] {
+    var others: List[Str] = []
+    for name in keys(prog.modules) {
+        if name != prog.entry {
+            push(mut others, name)
+        }
+    }
+    sort(mut others)
+    var out = [prog.entry]
+    for name in others {
+        push(mut out, name)
+    }
+    out
+}
+
+fn module_of(prog: Program, name: Str) -> Module {
+    match get(prog.modules, name) {
+        Some(m) => m
+        None => prog.prelude
+    }
+}
+
+// load_program parses the entry file and every file it imports with use.
+// Imported modules live next to the entry file: use money.{x} loads
+// money.glass from the same folder.
+fn load_program(entry: Str) -> Program or SynError
+    uses fs.read
+{
+    load_from(entry, [:], true)
+}
+
+// load_program_from loads a program from files held in memory, by path,
+// instead of from the disk.
+fn load_program_from(files: Map[Str, Str], entry: Str) -> Program or SynError
+    uses fs.read
+{
+    load_from(entry, files, false)
+}
+
+fn load_from(entry: Str, files: Map[Str, Str], disk: Bool) -> Program or SynError
+    uses fs.read
+{
+    let pre = parse_file("<prelude>", prelude_source(), 0)
+    var first = 0
+    var pre_file = File(name: "<prelude>", decls: [], comments: [])
+    match pre {
+        ok(res) => {
+            let (f, next) = res
+            pre_file = f
+            first = next
+        }
+        err(e) => panic("the prelude does not parse")
+    }
+    var prog = Program(
+        entry: "",
+        modules: [:],
+        prelude: Module(name: "<prelude>", path: "", file: pre_file),
+        next_id: first,
+    )
+    let dir = path_dir(entry)
+    let none: Option[(Str, Pos)] = Option.None
+    let name = try load_module(mut prog, files, disk, dir, entry, none)
+    prog.entry = name
+    ok(prog)
+}
+
+// load_module loads the file at p and the files it imports, and returns
+// its module name. from is the importing file and the place of its use,
+// for the error when the file is missing.
+fn load_module(mut prog: Program, files: Map[Str, Str], disk: Bool, dir: Str, p: Str, from: Option[(Str, Pos)]) -> Str or SynError
+    uses fs.read
+{
+    let name = trim_ext(path_base(p))
+    if contains(prog.modules, name) {
+        return ok(name)
+    }
+    let src = match read_source(files, disk, p) {
+        ok(text) => text
+        err(e) => {
+            let msg = match e {
+                NotFound(m) => m
+                Denied(m) => m
+                Failed(m) => m
+            }
+            return match from {
+                Some(at) => {
+                    let (from_file, pos) = at
+                    let wanted = go_quote(trim_ext(path_base(p)))
+                    err(SynError(
+                        file: from_file,
+                        pos: pos,
+                        msg: "cannot find module {wanted}",
+                        hint: "expected a file named {path_base(p)} next to this one",
+                    ))
+                }
+                None => err(SynError(file: "", pos: Pos(line: 0, col: 0), msg: msg, hint: ""))
+            }
+        }
+    }
+    let res = try parse_file(p, src, prog.next_id)
+    let (f, next) = res
+    prog.next_id = next
+    prog.modules[name] = Module(name: name, path: p, file: f)
+    for d in f.decls {
+        match d {
+            Use(u) => {
+                let at = Option.Some((p, decl_span(d).start))
+                let _ = try load_module(
+                    mut prog,
+                    files,
+                    disk,
+                    dir,
+                    path_join(dir, u.module + ".glass"),
+                    at,
+                )
+            }
+            _ because "only use declarations load files" => ()
+        }
+    }
+    ok(name)
+}
+
+// read_source reads the file at p from the disk, or from files.
+fn read_source(files: Map[Str, Str], disk: Bool, p: Str) -> Str or IoError
+    uses fs.read
+{
+    if disk {
+        return read_file(p)
+    }
+    match get(files, p) {
+        Some(text) => ok(text)
+        None => err(IoError.NotFound("no file {p}"))
+    }
+}

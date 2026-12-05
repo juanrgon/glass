@@ -1,0 +1,572 @@
+// The glass command: checks, runs, tests, formats and reviews Glass
+// programs.
+
+use ast.{SynError, error_text}
+use program.{load_program}
+use checker.{Checker, check_program}
+use builtins.{builtin_docs}
+use format.{format_source}
+use paths.{path_base, path_dir, path_join}
+use text.{go_quote}
+use build.{build, go_source, run_examples, run}
+use flags.{Flag, Parsed, parse_flags, print_defaults}
+use review.{review_git}
+
+const version = "0.1.0-dev"
+
+const usage_lines = [
+    "Glass is a programming language designed to be easy to review.",
+    "",
+    "Glass compiles to native binaries through Go, so building and running",
+    "programs needs Go 1.22 or newer.",
+    "",
+    "Usage:",
+    "  glass run <file.glass> [args]   compile a program and run its main function",
+    "  glass build [-o name] <file>    compile a program to a native binary",
+    "  glass check <files or folders>  check types, effects and rules without running",
+    "  glass test <files or folders>   run every example block",
+    "  glass fmt [-w] [-check] <files> print code in the standard layout",
+    "  glass review [base] [head]      explain what changed between two git revisions",
+    "  glass builtins                  list the built-in functions",
+    "  glass version                   print the version",
+    "",
+    "Run \"glass review -h\" for review options.",
+    "",
+]
+
+fn top_usage() -> Str {
+    join(usage_lines, "\n")
+}
+
+// put writes text that already ends with a newline, or is empty.
+fn put(s: Str)
+    uses console
+{
+    if s != "" {
+        print(drop_newline(s))
+    }
+}
+
+fn eput(s: Str)
+    uses console
+{
+    if s != "" {
+        eprint(drop_newline(s))
+    }
+}
+
+fn drop_newline(s: Str) -> Str {
+    if s.ends_with("\n") {
+        return slice(s, 0, len(s) - 1)
+    }
+    s
+}
+
+fn main(args: List[Str]) -> Int
+    uses console, env, proc, fs.read, fs.write
+{
+    if len(args) < 1 {
+        eput(top_usage())
+        return 2
+    }
+    let cmd = args[0]
+    let rest = slice(args, 1, len(args))
+    if cmd == "run" {
+        return run_cmd(rest)
+    }
+    if cmd == "build" {
+        return build_cmd(rest)
+    }
+    if cmd == "check" {
+        return check_cmd(rest)
+    }
+    if cmd == "test" {
+        return test_cmd(rest)
+    }
+    if cmd == "fmt" {
+        return fmt_cmd(rest)
+    }
+    if cmd == "review" {
+        return review_cmd(rest)
+    }
+    if cmd == "builtins" {
+        for line in builtin_docs() {
+            print(line)
+        }
+        return 0
+    }
+    if contains(["version", "-v", "--version"], cmd) {
+        print("glass " + version)
+        return 0
+    }
+    if contains(["help", "-h", "--help"], cmd) {
+        put(top_usage())
+        return 0
+    }
+    eput("glass: unknown command " + go_quote(cmd) + "\n\n" + top_usage())
+    2
+}
+
+// load_error is the text of an error from loading a program.
+fn load_error(e: SynError) -> Str {
+    if e.file == "" {
+        return e.msg + "\n"
+    }
+    error_text(e) + "\n"
+}
+
+// check_errors is the text of the errors glass check found.
+fn check_errors(c: Checker) -> Str {
+    var out = ""
+    for e in c.errs {
+        out = out + error_text(e) + "\n"
+    }
+    let n = len(c.errs)
+    out + "\n{n} error{plural(n)}\n"
+}
+
+// load loads and checks one entry file, or gives the error text.
+fn load(path: Str) -> Checker or Str
+    uses fs.read
+{
+    let prog = match load_program(path) {
+        ok(p) => p
+        err(e) => {
+            return err(load_error(e))
+        }
+    }
+    let c = check_program(prog)
+    if len(c.errs) > 0 {
+        return err(check_errors(c))
+    }
+    ok(c)
+}
+
+fn plural(n: Int) -> Str {
+    if n == 1 {
+        return ""
+    }
+    "s"
+}
+
+// glass_files expands folders into the .glass files inside them, sorted.
+fn glass_files(args: List[Str]) -> List[Str] or Str
+    uses fs.read
+{
+    var todo = args
+    if len(todo) == 0 {
+        todo = ["."]
+    }
+    var out: List[Str] = []
+    for a in todo {
+        if is_dir(a) {
+            try walk(a, a, mut out)
+            continue
+        }
+        match read_file(a) {
+            ok(_) => ()
+            err(e) => match e {
+                NotFound(_) => {
+                    return err("stat {a}: no such file or directory")
+                }
+                _ because "a file that exists but cannot be read fails when it is loaded" => ()
+            }
+        }
+        push(mut out, a)
+    }
+    sort(mut out)
+    ok(out)
+}
+
+// walk adds the .glass files in dir and the folders inside it, skipping
+// folders whose names start with a dot and folders named testdata.
+fn walk(root: Str, dir: Str, mut out: List[Str]) -> () or Str
+    uses fs.read
+{
+    let names = match list_dir(dir) {
+        ok(ns) => ns
+        err(e) => {
+            return err(io_message(e))
+        }
+    }
+    for name in names {
+        let p = path_join(dir, name)
+        if is_dir(p) {
+            if name.starts_with(".") or name == "testdata" {
+                continue
+            }
+            try walk(root, p, mut out)
+        } else if p.ends_with(".glass") {
+            push(mut out, p)
+        }
+    }
+    ok()
+}
+
+fn io_message(e: IoError) -> Str {
+    match e {
+        NotFound(m) => m
+        Denied(m) => m
+        Failed(m) => m
+    }
+}
+
+fn run_cmd(args: List[Str]) -> Int
+    uses console, env, proc, fs.read, fs.write
+{
+    if len(args) < 1 {
+        eprint("usage: glass run <file.glass> [args...]")
+        return 2
+    }
+    let c = match load(args[0]) {
+        ok(c) => c
+        err(msg) => {
+            eput(msg)
+            return 1
+        }
+    }
+    match run(c, slice(args, 1, len(args))) {
+        ok(code) => exit_code(code)
+        err(msg) => {
+            eprint(msg)
+            1
+        }
+    }
+}
+
+// exit_code is the code glass exits with when the program it ran exited
+// with code. A program stopped by a signal has no exit code, so glass
+// exits with 255.
+fn exit_code(code: Int) -> Int {
+    if code < 0 or code > 255 {
+        return 255
+    }
+    code
+}
+
+fn build_flags() -> List[Flag] {
+    [
+        Flag(
+            name: "o",
+            is_bool: false,
+            usage: "write the binary here (default: the file name without .glass)",
+            value: "",
+        ),
+        Flag(
+            name: "go",
+            is_bool: false,
+            usage: "also write the generated Go module to this folder",
+            value: "",
+        ),
+    ]
+}
+
+// flag_outcome handles a command line that could not be parsed: it prints
+// the message and usage, and gives the exit code, like Go's flag package.
+fn flag_failed(p: Parsed, usage_text: Str) -> Int
+    uses console
+{
+    eput(p.message + usage_text)
+    if p.help {
+        return 0
+    }
+    2
+}
+
+fn build_cmd(args: List[Str]) -> Int
+    uses console, env, proc, fs.read, fs.write
+{
+    let defaults = "Usage: glass build [-o name] [-go folder] <file.glass>\n\nCompiles a program to a native binary. Needs Go 1.22 or newer.\n\n" + print_defaults(
+        build_flags(),
+    )
+    let p = parse_flags(build_flags(), args)
+    if p.failed {
+        return flag_failed(p, defaults)
+    }
+    if len(p.rest) != 1 {
+        eput(defaults)
+        return 2
+    }
+    let file = p.rest[0]
+    let c = match load(file) {
+        ok(c) => c
+        err(msg) => {
+            eput(msg)
+            return 1
+        }
+    }
+    let go_dir = get_or(get(p.values, "go"), "")
+    if go_dir != "" {
+        let files = match go_source(c, false) {
+            ok(fs) => fs
+            err(msg) => {
+                eprint(msg)
+                return 1
+            }
+        }
+        for f in files {
+            let (name, src) = f
+            let path = path_join(go_dir, name)
+            match make_dir(path_dir(path)) {
+                ok(_) => ()
+                err(e) => {
+                    eprint(io_message(e))
+                    return 1
+                }
+            }
+            match write_file(path, src) {
+                ok(_) => ()
+                err(e) => {
+                    eprint(io_message(e))
+                    return 1
+                }
+            }
+        }
+    }
+    let bin = match build(c, false) {
+        ok(b) => b
+        err(msg) => {
+            eprint(msg)
+            return 1
+        }
+    }
+    var dest = get_or(get(p.values, "o"), "")
+    if dest == "" {
+        dest = trim_glass(path_base(file))
+        if bin.ends_with(".exe") {
+            dest = dest + ".exe"
+        }
+    }
+    match copy_file(bin, dest) {
+        ok(_) => 0
+        err(e) => {
+            eprint(io_message(e))
+            1
+        }
+    }
+}
+
+// trim_glass drops a .glass ending, like strings.TrimSuffix.
+fn trim_glass(s: Str) -> Str {
+    if s.ends_with(".glass") {
+        return slice(s, 0, len(s) - 6)
+    }
+    s
+}
+
+fn check_cmd(args: List[Str]) -> Int
+    uses console, fs.read
+{
+    let files = match glass_files(args) {
+        ok(fs) => fs
+        err(msg) => {
+            eprint(msg)
+            return 1
+        }
+    }
+    var failed = false
+    for f in files {
+        match load(f) {
+            ok(_) => ()
+            err(msg) => {
+                eput(msg)
+                failed = true
+            }
+        }
+    }
+    if failed {
+        return 1
+    }
+    let n = len(files)
+    print("ok: {n} file{plural(n)} checked")
+    0
+}
+
+fn test_cmd(args: List[Str]) -> Int
+    uses console, env, proc, fs.read, fs.write
+{
+    let files = match glass_files(args) {
+        ok(fs) => fs
+        err(msg) => {
+            eprint(msg)
+            return 1
+        }
+    }
+    var pass = 0
+    var fail = 0
+    for f in files {
+        let c = match load(f) {
+            ok(c) => c
+            err(msg) => {
+                eput(msg)
+                fail = fail + 1
+                continue
+            }
+        }
+        let ex = run_examples(c, f)
+        if ex.problem != "" {
+            eprint(ex.problem)
+            fail = fail + 1
+        }
+        for r in ex.results {
+            if r.pass {
+                pass = pass + 1
+                print("PASS  {f}: {r.name}")
+                continue
+            }
+            fail = fail + 1
+            print("FAIL  {f}: {r.name}")
+            for e in r.errors {
+                print(indent(e, "      "))
+            }
+            if r.output != "" {
+                print("      output:")
+                print(indent(trim_newlines(r.output), "        "))
+            }
+        }
+    }
+    print("\n{pass} passed, {fail} failed")
+    if fail > 0 {
+        return 1
+    }
+    0
+}
+
+fn indent(s: Str, prefix: Str) -> Str {
+    prefix + replace(s, "\n", "\n" + prefix)
+}
+
+// trim_newlines drops every newline at the end of s.
+fn trim_newlines(s: Str) -> Str {
+    var out = s
+    while out.ends_with("\n") {
+        out = slice(out, 0, len(out) - 1)
+    }
+    out
+}
+
+fn fmt_flags() -> List[Flag] {
+    [
+        Flag(name: "w", is_bool: true, usage: "write the result back to each file", value: ""),
+        Flag(
+            name: "check",
+            is_bool: true,
+            usage: "list files that are not formatted, and fail if there are any",
+            value: "",
+        ),
+    ]
+}
+
+fn fmt_cmd(args: List[Str]) -> Int
+    uses console, fs.read, fs.write
+{
+    let p = parse_flags(fmt_flags(), args)
+    if p.failed {
+        return flag_failed(p, "Usage of fmt:\n" + print_defaults(fmt_flags()))
+    }
+    let check_only = get_or(get(p.values, "check"), "") == "true"
+    let write = get_or(get(p.values, "w"), "") == "true"
+    let files = match glass_files(p.rest) {
+        ok(fs) => fs
+        err(msg) => {
+            eprint(msg)
+            return 1
+        }
+    }
+    var code = 0
+    for f in files {
+        let src = match read_file(f) {
+            ok(s) => s
+            err(e) => {
+                eprint(io_message(e))
+                code = 1
+                continue
+            }
+        }
+        let out = match format_source(f, src) {
+            ok(o) => o
+            err(e) => {
+                eprint(error_text(e))
+                code = 1
+                continue
+            }
+        }
+        if check_only {
+            if out != src {
+                print(f)
+                code = 1
+            }
+        } else if write {
+            if out != src {
+                match write_file(f, out) {
+                    ok(_) => ()
+                    err(e) => {
+                        eprint(io_message(e))
+                        code = 1
+                    }
+                }
+            }
+        } else {
+            put(out)
+        }
+    }
+    code
+}
+
+const review_usage_lines = [
+    "Usage: glass review [base] [head]",
+    "",
+    "Explains what changed between two git revisions of the .glass files in a",
+    "repository, starting with changes in what the code can reach.",
+    "",
+    "  base  the revision to compare from (default: HEAD)",
+    "  head  the revision to compare to (default: the working tree)",
+    "",
+    "Examples:",
+    "  glass review                 compare HEAD to your uncommitted changes",
+    "  glass review main            compare main to the working tree",
+    "  glass review main feature    compare two branches",
+    "",
+]
+
+fn review_flags() -> List[Flag] {
+    [Flag(name: "C", is_bool: false, usage: "run in this folder", value: ".")]
+}
+
+fn review_cmd(args: List[Str]) -> Int
+    uses console, env, proc, fs.read, fs.write
+{
+    let usage_text = join(review_usage_lines, "\n") + print_defaults(review_flags())
+    let p = parse_flags(review_flags(), args)
+    if p.failed {
+        return flag_failed(p, usage_text)
+    }
+    var base = "HEAD"
+    var head = ""
+    let n = len(p.rest)
+    if n == 1 {
+        base = p.rest[0]
+    } else if n == 2 {
+        base = p.rest[0]
+        head = p.rest[1]
+    } else if n > 2 {
+        eput(usage_text)
+        return 2
+    }
+    if contains(base, "..") and head == "" {
+        let at = get_or(index_of(base, ".."), 0)
+        head = slice(base, at + 2, len(base))
+        base = slice(base, 0, at)
+    }
+    let dir = get_or(get(p.values, "C"), ".")
+    match review_git(dir, base, head) {
+        ok(text) => {
+            put(text)
+            0
+        }
+        err(msg) => {
+            eprint("glass review: " + msg)
+            1
+        }
+    }
+}

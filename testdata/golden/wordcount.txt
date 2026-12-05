@@ -1,0 +1,16 @@
+$ glass test examples/wordcount.glass
+--- stdout
+PASS  examples/wordcount.glass: counts repeated words, ignoring case
+PASS  examples/wordcount.glass: blank input has no words
+
+2 passed, 0 failed
+--- exit code 0
+
+$ glass run examples/wordcount.glass --name Ada
+--- stdout
+3  the
+1  and
+1  cat
+1  end
+1  hat
+--- exit code 0

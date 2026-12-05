@@ -1,0 +1,11 @@
+$ glass test testdata/cases/program_args.glass
+--- stdout
+PASS  testdata/cases/program_args.glass: examples see no environment
+
+1 passed, 0 failed
+--- exit code 0
+
+$ glass run testdata/cases/program_args.glass --name Ada
+--- stdout
+hello, Ada
+--- exit code 0

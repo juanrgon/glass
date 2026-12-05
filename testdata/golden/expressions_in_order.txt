@@ -1,0 +1,12 @@
+$ glass test testdata/cases/expressions_in_order.glass
+--- stdout
+PASS  testdata/cases/expressions_in_order.glass: order of side effects
+FAIL  testdata/cases/expressions_in_order.glass: match and early return
+      testdata/cases/expressions_in_order.glass:60:5: expect failed: pick(Shape.Circle(20)) == 1
+          pick(Shape.Circle(20)) is 0
+PASS  testdata/cases/expressions_in_order.glass: try inside if
+PASS  testdata/cases/expressions_in_order.glass: lambdas read the latest value
+PASS  testdata/cases/expressions_in_order.glass: decimals and units
+
+4 passed, 1 failed
+--- exit code 1
