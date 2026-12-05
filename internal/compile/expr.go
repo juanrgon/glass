@@ -675,6 +675,38 @@ func (f *fnGen) val(e syntax.Expr, want check.Type) string {
 	return s
 }
 
+// arg compiles a function argument. A parameter can never be changed, and
+// every place that keeps a value (a variable, a field, a list, a return)
+// shares it first, so an argument is passed without sharing it. That
+// keeps a later change to the caller's variable in place instead of
+// copying it. The exception is a call that also takes a mut argument: the
+// callee could change one through the other, so the rest are shared.
+func (f *fnGen) arg(e syntax.Expr, want check.Type, share bool) string {
+	if share {
+		return f.val(e, want)
+	}
+	return f.expr(e, want)
+}
+
+// shareCaptured shares the containers an anonymous function reads from
+// the function around it. The anonymous function can outlive the call,
+// and a parameter it reads was passed without sharing, so without this a
+// later change by the caller would show inside it.
+func (f *fnGen) shareCaptured(e *syntax.Lambda) {
+	seen := map[string]bool{}
+	syntax.Inspect(e.Body, func(x syntax.Expr) bool {
+		n, ok := x.(*syntax.Name)
+		if !ok || seen[n.Name] {
+			return true
+		}
+		seen[n.Name] = true
+		if l := f.lookup(n.Name); l != nil && !l.ptr && f.g.hasContainers(l.t) {
+			f.emit("%s = %s", l.goName, f.g.share(l.t, l.goName))
+		}
+		return true
+	})
+}
+
 // fresh reports whether e always makes a new value that nothing else
 // holds yet.
 func fresh(e syntax.Expr) bool {
@@ -1281,6 +1313,7 @@ func (f *fnGen) guardedMatch(e *syntax.Match, subj string, st check.Type, tmp st
 
 func (f *fnGen) lambda(e *syntax.Lambda, want check.Type) string {
 	ft, _ := f.typeOf(e, want).(*check.Fn)
+	f.shareCaptured(e)
 	idx := f.g.addFn("anonymous fn", f.mod.Path, e.Uses)
 	ret := f.g.gotype(ft.Ret)
 	var params []string
@@ -1371,7 +1404,7 @@ func (f *fnGen) call(e *syntax.Call, want check.Type) string {
 		if i == 0 {
 			return f.expr(e.Fn, ft)
 		}
-		return f.val(e.Args[i-1].Value, ft.Params[i-1])
+		return f.arg(e.Args[i-1].Value, ft.Params[i-1], false)
 	})
 	if nv {
 		return never
@@ -1406,13 +1439,17 @@ func (f *fnGen) callUser(e *syntax.Call, fi *check.FnInfo) string {
 			reordered = true
 		}
 	}
+	anyMut := false
+	for _, a := range e.Args {
+		anyMut = anyMut || a.Mut
+	}
 	parts, nv := f.seq(len(e.Args), func(k int) string {
 		a := e.Args[k]
 		pt := ft.Params[idx[k]]
 		if a.Mut {
 			return f.lvalue(a.Value)
 		}
-		return f.val(a.Value, pt)
+		return f.arg(a.Value, pt, anyMut)
 	})
 	if nv {
 		return never
