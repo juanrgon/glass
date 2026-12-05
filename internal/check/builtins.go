@@ -422,6 +422,13 @@ func init() {
 			c.useEffect(syntax.Effect{Name: "fs.write", Arg: cleanPath(literalOr(a[1]))}, e.P, "rename_path")
 			return &Result{Ok: tUnit, Err: c.prelude("IoError")}
 		}},
+		"copy_file": {params: []string{"from", "to"}, doc: "copy a file, keeping whether it can be run (uses fs.read and fs.write)", check: func(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {
+			c.argType(a[0], tStr, "from")
+			c.argType(a[1], tStr, "to")
+			c.useEffect(syntax.Effect{Name: "fs.read", Arg: cleanPath(literalOr(a[0]))}, e.P, "copy_file")
+			c.useEffect(syntax.Effect{Name: "fs.write", Arg: cleanPath(literalOr(a[1]))}, e.P, "copy_file")
+			return &Result{Ok: tUnit, Err: c.prelude("IoError")}
+		}},
 		"exec": {params: []string{"cmd", "args", "env"}, doc: "run a program and wait for it, with extra environment variables; gives its exit code and output (uses proc)", check: func(c *checker, e *syntax.Call, a []syntax.Expr, _ Type) Type {
 			c.execArgs(e, a, "exec")
 			c.argType(a[2], &Map{Key: tStr, Val: tStr}, "env")

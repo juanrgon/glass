@@ -369,7 +369,16 @@ fn builtin_call(mut g: Gen, name: Str, e: ECall, a: List[Str], p: Str, t0: Ty, e
         return "rt.Random(" + a[0] + ", " + a[1] + ", " + p + ")"
     }
     if contains(
-        ["list_dir", "make_dir", "remove_path", "rename_path", "make_temp_dir", "exec", "exec_live"],
+        [
+            "list_dir",
+            "make_dir",
+            "remove_path",
+            "rename_path",
+            "copy_file",
+            "make_temp_dir",
+            "exec",
+            "exec_live",
+        ],
         name,
     ) {
         return prelude_call(mut g, name, rt, with_pos(a, p))
@@ -600,6 +609,14 @@ fn prelude_call(mut g: Gen, name: Str, rt: Ty, args: List[Str]) -> Str {
             ) + "\}\n\n"
         } else if name == "rename_path" {
             body = "func " + f + "(from, to string, pos int32) " + res_t + " \{\n\tkind, msg := rt.RenamePath(from, to, pos)\n" + kinds(
+                mut g,
+                en,
+                ok_g,
+                err_g,
+                "rt.Unit\{\}",
+            ) + "\}\n\n"
+        } else if name == "copy_file" {
+            body = "func " + f + "(from, to string, pos int32) " + res_t + " \{\n\tkind, msg := rt.CopyFile(from, to, pos)\n" + kinds(
                 mut g,
                 en,
                 ok_g,

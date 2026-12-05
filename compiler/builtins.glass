@@ -181,6 +181,10 @@ const builtin_specs = [
         doc: "make a new empty folder inside path and return its path (uses fs.write)",
     ),
     "rename_path": BuiltinSpec(params: ["from", "to"], doc: "move a file or folder (uses fs.write)"),
+    "copy_file": BuiltinSpec(
+        params: ["from", "to"],
+        doc: "copy a file, keeping whether it can be run (uses fs.read and fs.write)",
+    ),
     "exec": BuiltinSpec(
         params: ["cmd", "args", "env"],
         doc: "run a program and wait for it, with extra environment variables; gives its exit code and output (uses proc)",
@@ -1150,6 +1154,13 @@ fn check_builtin(mut c: Checker, e: ECall, name: Str, a: List[Expr], want: Ty) -
         arg_type(mut c, a[0], t_str, "from")
         arg_type(mut c, a[1], t_str, "to")
         use_fx(mut c, e, "fs.write", clean_arg(literal_or(a[0])), name)
+        use_fx(mut c, e, "fs.write", clean_arg(literal_or(a[1])), name)
+        return io_result(c, t_unit)
+    }
+    if name == "copy_file" {
+        arg_type(mut c, a[0], t_str, "from")
+        arg_type(mut c, a[1], t_str, "to")
+        use_fx(mut c, e, "fs.read", clean_arg(literal_or(a[0])), name)
         use_fx(mut c, e, "fs.write", clean_arg(literal_or(a[1])), name)
         return io_result(c, t_unit)
     }

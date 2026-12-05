@@ -298,7 +298,7 @@ func (f *fnGen) builtin(name string, e *syntax.Call, want check.Type) string {
 		return fmt.Sprintf("%s(%s, %s)", fn, a[0], p)
 	case "random":
 		return fmt.Sprintf("rt.Random(%s, %s, %s)", a[0], a[1], p)
-	case "list_dir", "make_dir", "remove_path", "rename_path", "make_temp_dir", "exec", "exec_live":
+	case "list_dir", "make_dir", "remove_path", "rename_path", "copy_file", "make_temp_dir", "exec", "exec_live":
 		return f.preludeCall(name, rt, append(a, p))
 	case "is_dir":
 		return fmt.Sprintf("rt.IsDir(%s, %s)", a[0], p)
@@ -456,6 +456,8 @@ func (f *fnGen) preludeCall(name string, rt check.Type, args []string) string {
 			fmt.Fprintf(sb, "func %s(p string, pos int32) %s {\n\tkind, msg := rt.%s(p, pos)\n%s}\n\n", fn, resT, call, kinds("rt.Unit{}"))
 		case "rename_path":
 			fmt.Fprintf(sb, "func %s(from, to string, pos int32) %s {\n\tkind, msg := rt.RenamePath(from, to, pos)\n%s}\n\n", fn, resT, kinds("rt.Unit{}"))
+		case "copy_file":
+			fmt.Fprintf(sb, "func %s(from, to string, pos int32) %s {\n\tkind, msg := rt.CopyFile(from, to, pos)\n%s}\n\n", fn, resT, kinds("rt.Unit{}"))
 		case "make_temp_dir":
 			fmt.Fprintf(sb, "func %s(p string, pos int32) %s {\n\tdir, kind, msg := rt.MakeTempDir(p, pos)\n%s}\n\n", fn, resT, kinds("dir"))
 		case "exec":

@@ -25,14 +25,14 @@
       "name": "char_code needs one character",
       "pass": false,
       "errors": [
-        "testdata/cases/system.glass:60:21: char_code needs a single character, not \"ab\""
+        "testdata/cases/system.glass:61:21: char_code needs a single character, not \"ab\""
       ]
     },
     {
       "name": "from_char_code needs a real character",
       "pass": false,
       "errors": [
-        "testdata/cases/system.glass:64:26: -1 is not a Unicode character number"
+        "testdata/cases/system.glass:65:26: -1 is not a Unicode character number"
       ]
     },
     {

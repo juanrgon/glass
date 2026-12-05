@@ -305,7 +305,7 @@ Glass comes with functions for lists, text, maps and numbers:
 - Options: `get_or`, `is_some` and `is_none`.
 - The outside world, each with an effect: `print`, `eprint`, `stdin`,
   `read_file`, `write_file`, `list_dir`, `is_dir`, `make_dir`,
-  `make_temp_dir`, `rename_path`, `remove_path`, `exec`, `exec_live`,
+  `make_temp_dir`, `rename_path`, `copy_file`, `remove_path`, `exec`, `exec_live`,
   `env`, `now`, `random` and `http_get`.
 
 A function that can come up empty, like `find`, `index_of` or `pop`,

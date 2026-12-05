@@ -33,6 +33,7 @@ example "folders are not available in examples" {
     expect make_temp_dir(".") == err(IoError.Denied("files are not available here"))
     expect remove_path("x") == err(IoError.Denied("files are not available here"))
     expect rename_path("a", "b") == err(IoError.Denied("files are not available here"))
+    expect copy_file("a", "b") == err(IoError.Denied("files are not available here"))
 }
 
 example "eprint writes to the captured output" {

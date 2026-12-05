@@ -99,6 +99,37 @@ func RenamePath(from, to string, pos int32) (kind, msg string) {
 	return "", ""
 }
 
+// CopyFile copies a file. The copy can be run if the original can.
+func CopyFile(from, to string, pos int32) (kind, msg string) {
+	f, t := path.Clean(from), path.Clean(to)
+	Need("fs.read", f, pos)
+	Need("fs.write", t, pos)
+	if Sandbox {
+		return "Denied", noFiles
+	}
+	src, err := os.Open(f)
+	if err != nil {
+		return ioKind(err), err.Error()
+	}
+	defer src.Close()
+	st, err := src.Stat()
+	if err != nil {
+		return ioKind(err), err.Error()
+	}
+	dst, err := os.OpenFile(t, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, st.Mode().Perm())
+	if err != nil {
+		return ioKind(err), err.Error()
+	}
+	if _, err := io.Copy(dst, src); err != nil {
+		dst.Close()
+		return ioKind(err), err.Error()
+	}
+	if err := dst.Close(); err != nil {
+		return ioKind(err), err.Error()
+	}
+	return "", ""
+}
+
 // MakeTempDir makes a new empty folder inside p and returns its path.
 func MakeTempDir(p string, pos int32) (dir, kind, msg string) {
 	fp := path.Clean(p)
