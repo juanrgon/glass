@@ -6,6 +6,19 @@ fn keyed(m: Map[Fn(Int) -> Int, Int]) -> Int { // ERROR "a map key cannot be a f
     0
 }
 
+type Rule {
+    name: Str
+    test: Fn(Int) -> Bool
+}
+
+fn by_rule(m: Map[Rule, Int]) -> Int { // ERROR "a map key cannot hold a function, but Rule does"
+    0
+}
+
+fn same_rule(a: Rule, b: Rule) -> Bool {
+    a == b // ERROR "functions cannot be compared"
+}
+
 fn one(m: Map[Str]) -> Int { // ERROR "Map takes two types"
     0
 }

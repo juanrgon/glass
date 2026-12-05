@@ -61,6 +61,26 @@ type checker struct {
 	// tparams holds the type parameters of the declaration being checked.
 	tparams map[string]*TypeVar
 	nextVar int
+
+	// typesKnown is set once every record and enum has its fields and
+	// variants. Checks that look inside types wait in later until then.
+	typesKnown bool
+	later      []func()
+}
+
+// whenTypesKnown runs f now if every type is complete, or else once it is.
+func (c *checker) whenTypesKnown(f func()) {
+	if c.typesKnown {
+		f()
+		return
+	}
+	m := c.mod
+	c.later = append(c.later, func() {
+		saved := c.mod
+		c.mod = m
+		f()
+		c.mod = saved
+	})
 }
 
 // typeParams makes type variables for a declaration's type parameters.
@@ -194,6 +214,11 @@ func Check(prog *Program) Errors {
 			c.tparams = nil
 		}
 	}
+	c.typesKnown = true
+	for _, f := range c.later {
+		f()
+	}
+	c.later = nil
 	for _, m := range prog.Sorted() {
 		c.mod = m
 		for _, d := range m.File.Decls {
@@ -338,6 +363,13 @@ func (c *checker) resolve(te *syntax.TypeExpr) Type {
 		if hasFn(k) {
 			c.errorf(te.Args[0].Pos, "", "a map key cannot be a function type, but this is %s", typeStr(k))
 			k = tInvalid
+		} else {
+			pos := te.Args[0].Pos
+			c.whenTypesKnown(func() {
+				if holdsFn(k) {
+					c.errorf(pos, "", "a map key cannot hold a function, but %s does", typeStr(k))
+				}
+			})
 		}
 		return &Map{Key: k, Val: c.resolve(te.Args[1])}
 	case "Fn":
@@ -412,6 +444,11 @@ func (c *checker) typeArgOK(t Type, pos syntax.Pos) bool {
 		c.errorf(pos, "", "a type argument cannot be a function type, but this is %s", typeStr(t))
 		return false
 	}
+	c.whenTypesKnown(func() {
+		if holdsFn(t) {
+			c.errorf(pos, "", "a type argument cannot hold a function, but %s does", typeStr(t))
+		}
+	})
 	return true
 }
 
@@ -991,8 +1028,8 @@ func (c *checker) exprInner(e syntax.Expr, want Type) Type {
 				c.errorf(e.Vals[i].At(), "", "map values must all have the same type: %s and %s", typeStr(vt), typeStr(t))
 			}
 		}
-		if kt != nil && hasFn(kt) {
-			c.errorf(e.P, "", "a map key cannot be a function")
+		if kt != nil && holdsFn(kt) {
+			c.errorf(e.P, "", "a map key cannot hold a function")
 			kt = tInvalid
 		}
 		for i, k := range e.Keys {
@@ -1293,7 +1330,7 @@ func (c *checker) binary(e *syntax.Binary) Type {
 	yb, yok := yt.(*Basic)
 	switch e.Op {
 	case "==", "!=":
-		if hasFn(xt) || hasFn(yt) {
+		if holdsFn(xt) || holdsFn(yt) {
 			return bad("functions cannot be compared")
 		}
 		if !assignable(yt, xt) && !assignable(xt, yt) {
