@@ -43,9 +43,10 @@ type Module struct {
 
 // FnInfo describes a top-level function.
 type FnInfo struct {
-	Decl   *syntax.FnDecl
-	Type   *Fn
-	Module *Module
+	Decl       *syntax.FnDecl
+	Type       *Fn
+	Module     *Module
+	TypeParams []*TypeVar
 }
 
 // Fn looks up a function visible in this module, including imports.
@@ -63,9 +64,15 @@ type Program struct {
 	Modules map[string]*Module
 	Prelude *Module
 
-	types map[syntax.Expr]Type
-	lets  map[*syntax.LetStmt]Type
+	types    map[syntax.Expr]Type
+	lets     map[*syntax.LetStmt]Type
+	typeArgs map[*syntax.Call][]Type
 }
+
+// TypeArgs returns the type arguments a call to a generic function was
+// checked with, in the order of the function's type parameters. They may
+// mention the type parameters of the function the call is in.
+func (p *Program) TypeArgs(call *syntax.Call) []Type { return p.typeArgs[call] }
 
 // TypeOf returns the checked type of an expression, or nil.
 func (p *Program) TypeOf(e syntax.Expr) Type { return p.types[e] }

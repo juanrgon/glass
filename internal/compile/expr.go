@@ -47,18 +47,28 @@ type fnGen struct {
 	ind    int
 	scopes []map[string]*local
 	ret    check.Type // the result type of the enclosing function or lambda
+
+	// subst gives the type arguments of the generic function instance
+	// being written. Every checked type passes through it.
+	subst map[*check.TypeVar]check.Type
 }
 
-func (g *gen) newFn(mod *check.Module, buf *strings.Builder, ind int) *fnGen {
-	return &fnGen{g: g, mod: mod, buf: buf, ind: ind, scopes: []map[string]*local{{}}}
+func (g *gen) newFn(mod *check.Module, buf *strings.Builder, ind int, subst map[*check.TypeVar]check.Type) *fnGen {
+	return &fnGen{g: g, mod: mod, buf: buf, ind: ind, scopes: []map[string]*local{{}}, subst: subst}
 }
 
 // sub returns a generator for a nested Go function that can see the
 // current locals.
 func (f *fnGen) sub(buf *strings.Builder, ind int) *fnGen {
 	scopes := append([]map[string]*local(nil), f.scopes...)
-	return &fnGen{g: f.g, mod: f.mod, buf: buf, ind: ind, scopes: append(scopes, map[string]*local{}), ret: f.ret}
+	return &fnGen{g: f.g, mod: f.mod, buf: buf, ind: ind, scopes: append(scopes, map[string]*local{}), ret: f.ret, subst: f.subst}
 }
+
+// ty fills in the type arguments of the current instance.
+func (f *fnGen) ty(t check.Type) check.Type { return check.Subst(t, f.subst) }
+
+// raw returns the checked type of e, with type arguments filled in.
+func (f *fnGen) raw(e syntax.Expr) check.Type { return f.ty(f.g.prog.TypeOf(e)) }
 
 func (f *fnGen) emit(format string, args ...any) {
 	f.buf.WriteString(strings.Repeat("\t", f.ind))
@@ -93,7 +103,7 @@ func (f *fnGen) pos(p syntax.Pos) string { return f.g.pos(f.mod.Path, p) }
 
 // typeOf returns the checked type of e, filling unknown parts from want.
 func (f *fnGen) typeOf(e syntax.Expr, want check.Type) check.Type {
-	t := f.g.prog.TypeOf(e)
+	t := f.raw(e)
 	if check.IsNever(t) && want != nil {
 		return want
 	}
@@ -168,10 +178,11 @@ func (f *fnGen) spill(s string) string {
 
 // ---- declarations ----
 
-func (g *gen) fnDecl(fi *check.FnInfo) {
+// fnDecl writes one function. A generic function is written once per set
+// of type arguments; subst gives them.
+func (g *gen) fnDecl(fi *check.FnInfo, name string, subst map[*check.TypeVar]check.Type) {
 	d := fi.Decl
-	name := g.fnNames[d]
-	ft := fi.Type
+	ft := check.Subst(fi.Type, subst).(*check.Fn)
 	ret := g.gotype(ft.Ret)
 	var params, names []string
 	for i, p := range d.Params {
@@ -186,7 +197,7 @@ func (g *gen) fnDecl(fi *check.FnInfo) {
 	// The wrapper enters the call frame and checks the contracts. The body
 	// is its own function so return can be used freely inside it.
 	var w strings.Builder
-	f := g.newFn(fi.Module, &w, 1)
+	f := g.newFn(fi.Module, &w, 1, subst)
 	for i, p := range d.Params {
 		f.define(p.Name, ft.Params[i], p.Mut)
 	}
@@ -226,7 +237,7 @@ func (g *gen) fnDecl(fi *check.FnInfo) {
 	w.WriteString("}\n\n")
 
 	fmt.Fprintf(&w, "func fb%s(%s) %s {\n", name[1:], strings.Join(params, ", "), ret)
-	b := g.newFn(fi.Module, &w, 1)
+	b := g.newFn(fi.Module, &w, 1, subst)
 	b.ret = ft.Ret
 	for i, p := range d.Params {
 		b.define(p.Name, ft.Params[i], p.Mut)
@@ -300,7 +311,7 @@ func (f *fnGen) contract(cond syntax.Expr, detail *string, msg, fname string) {
 func (g *gen) exampleDecl(mod *check.Module, ex *syntax.ExampleDecl, name string) {
 	var w strings.Builder
 	fmt.Fprintf(&w, "func %s() {\n", name)
-	f := g.newFn(mod, &w, 1)
+	f := g.newFn(mod, &w, 1, nil)
 	for _, s := range ex.Body.Stmts {
 		f.stmt(s)
 	}
@@ -337,7 +348,7 @@ func (f *fnGen) walkExplain(e syntax.Expr, want check.Type) {
 			f.walkExplain(e.X, check.Bool)
 			f.walkExplain(e.Y, check.Bool)
 		default:
-			mt := check.Merge(f.g.prog.TypeOf(e.X), f.g.prog.TypeOf(e.Y))
+			mt := check.Merge(f.raw(e.X), f.raw(e.Y))
 			f.show(e.X, mt)
 			f.show(e.Y, mt)
 		}
@@ -382,7 +393,7 @@ func (f *fnGen) closure(ret string, body func(g *fnGen) string) string {
 func (f *fnGen) stmt(s syntax.Stmt) {
 	switch s := s.(type) {
 	case *syntax.LetStmt:
-		t := f.g.prog.LetType(s)
+		t := f.ty(f.g.prog.LetType(s))
 		v := f.val(s.Value, t)
 		if v == never {
 			return
@@ -562,7 +573,7 @@ func (f *fnGen) val(e syntax.Expr, want check.Type) string {
 		return never
 	}
 	t := f.typeOf(e, want)
-	if hasContainers(t) && !fresh(e) {
+	if f.g.hasContainers(t) && !fresh(e) {
 		return f.g.share(t, s)
 	}
 	return s
@@ -651,7 +662,7 @@ func (f *fnGen) expr(e syntax.Expr, want check.Type) string {
 	case *syntax.Call:
 		return f.call(e, want)
 	case *syntax.FieldExpr:
-		if en, v, ok := f.variantRef(e); ok {
+		if en, v, ok := f.variantRef(e, f.typeOf(e, want)); ok {
 			vt := f.g.variant(en, v.Name)
 			if len(v.Payload) == 0 {
 				return f.g.gotype(en) + "(" + vt + "{})"
@@ -731,8 +742,9 @@ func isBasicName(t check.Type, name string) bool {
 	return ok && b.Name == name
 }
 
-// variantRef recognizes Enum.Variant.
-func (f *fnGen) variantRef(e *syntax.FieldExpr) (*check.Enum, check.EnumVariant, bool) {
+// variantRef recognizes Enum.Variant. t is the type of the value it
+// makes, which gives the type arguments of a generic enum.
+func (f *fnGen) variantRef(e *syntax.FieldExpr, t check.Type) (*check.Enum, check.EnumVariant, bool) {
 	n, ok := e.X.(*syntax.Name)
 	if !ok || f.lookup(n.Name) != nil {
 		return nil, check.EnumVariant{}, false
@@ -740,6 +752,13 @@ func (f *fnGen) variantRef(e *syntax.FieldExpr) (*check.Enum, check.EnumVariant,
 	en, ok := f.mod.Type(n.Name).(*check.Enum)
 	if !ok {
 		return nil, check.EnumVariant{}, false
+	}
+	if en.Generic() {
+		inst, ok := t.(*check.Enum)
+		if !ok || inst.Base() != en {
+			f.g.fail("compile: cannot tell the type of %s.%s", n.Name, e.Name)
+		}
+		en = inst
 	}
 	v, ok := en.Variant(e.Name)
 	return en, v, ok
@@ -810,8 +829,8 @@ func (f *fnGen) binary(e *syntax.Binary, want check.Type) string {
 		f.emit("}")
 		return t
 	}
-	xt := f.g.prog.TypeOf(e.X)
-	yt := f.g.prog.TypeOf(e.Y)
+	xt := f.raw(e.X)
+	yt := f.raw(e.Y)
 	mt := check.Merge(xt, yt)
 	if e.Op == "==" || e.Op == "!=" {
 		xt, yt = mt, mt
@@ -905,7 +924,7 @@ func (f *fnGen) ifExpr(e *syntax.If, want check.Type) string {
 		return unitV
 	}
 	t := f.typeOf(e, want)
-	raw := f.g.prog.TypeOf(e)
+	raw := f.raw(e)
 	if check.IsNever(raw) {
 		t = raw
 	}
@@ -943,7 +962,7 @@ func (f *fnGen) blockExpr(b *syntax.Block, want check.Type) string {
 		}
 	}
 	t := f.typeOf(b, want)
-	raw := f.g.prog.TypeOf(b)
+	raw := f.raw(b)
 	if check.IsNever(raw) {
 		t = raw
 	}
@@ -1038,7 +1057,7 @@ func (f *fnGen) match(e *syntax.Match, want check.Type) string {
 	subj := f.tmp()
 	f.emit("%s := %s", subj, x)
 	t := f.typeOf(e, want)
-	raw := f.g.prog.TypeOf(e)
+	raw := f.raw(e)
 	if check.IsNever(raw) {
 		t = raw
 	}
@@ -1130,11 +1149,14 @@ func (f *fnGen) call(e *syntax.Call, want check.Type) string {
 			return f.builtin(n.Name, e, want)
 		}
 		if r, ok := f.mod.Type(n.Name).(*check.Record); ok {
+			if r.Generic() {
+				r = f.typeOf(e, want).(*check.Record)
+			}
 			return f.construct(e, r)
 		}
 	}
 	if fe, ok := e.Fn.(*syntax.FieldExpr); ok {
-		if en, v, ok := f.variantRef(fe); ok {
+		if en, v, ok := f.variantRef(fe, f.typeOf(e, want)); ok {
 			parts, nv := f.seq(len(e.Args), func(i int) string { return f.val(e.Args[i].Value, v.Payload[i]) })
 			if nv {
 				return never
@@ -1161,6 +1183,16 @@ func (f *fnGen) call(e *syntax.Call, want check.Type) string {
 
 func (f *fnGen) callUser(e *syntax.Call, fi *check.FnInfo) string {
 	d := fi.Decl
+	name, ft := f.g.fnNames[d], fi.Type
+	if len(fi.TypeParams) > 0 {
+		var args []check.Type
+		for _, a := range f.g.prog.TypeArgs(e) {
+			args = append(args, f.ty(a))
+		}
+		var subst map[*check.TypeVar]check.Type
+		name, subst = f.g.instance(fi, args)
+		ft = check.Subst(fi.Type, subst).(*check.Fn)
+	}
 	idx := make([]int, len(e.Args))
 	reordered := false
 	for k, a := range e.Args {
@@ -1178,7 +1210,7 @@ func (f *fnGen) callUser(e *syntax.Call, fi *check.FnInfo) string {
 	}
 	parts, nv := f.seq(len(e.Args), func(k int) string {
 		a := e.Args[k]
-		pt := fi.Type.Params[idx[k]]
+		pt := ft.Params[idx[k]]
 		if a.Mut {
 			return f.lookup(a.Value.(*syntax.Name).Name).addr()
 		}
@@ -1194,7 +1226,7 @@ func (f *fnGen) callUser(e *syntax.Call, fi *check.FnInfo) string {
 		}
 		args[idx[k]] = s
 	}
-	return f.g.fnNames[d] + "(" + strings.Join(append([]string{f.pos(e.P)}, args...), ", ") + ")"
+	return name + "(" + strings.Join(append([]string{f.pos(e.P)}, args...), ", ") + ")"
 }
 
 func (f *fnGen) construct(e *syntax.Call, r *check.Record) string {

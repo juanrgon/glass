@@ -179,6 +179,26 @@ example "deep" {
 	}
 }
 
+func TestEndlessGenericVersions(t *testing.T) {
+	prog := mustLoadSource(t, `
+fn grow[T](x: T, n: Int) -> Int {
+    if n == 0 {
+        0
+    } else {
+        grow([x], n - 1)
+    }
+}
+
+example "grow" {
+    expect grow(1, 3) == 0
+}
+`)
+	_, err := compile.RunExamples(prog)
+	if err == nil || !strings.Contains(err.Error(), "grow needs more than") {
+		t.Fatalf("want an error about too many versions, got %v", err)
+	}
+}
+
 func TestRuntimeEffects(t *testing.T) {
 	prog := mustLoadSource(t, `
 fn fetch(host: Str) -> Str or NetError
