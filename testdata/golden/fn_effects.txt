@@ -1,0 +1,24 @@
+$ glass test testdata/cases/fn_effects.glass
+--- stdout
+
+0 passed, 0 failed
+--- exit code 0
+
+$ glass run testdata/cases/fn_effects.glass --name Ada
+--- stdout
+A
+B
+<c>
+OPS: UP
+18
+making > 
+> ready
+E
+F
+LIST
+--- stderr
+testdata/cases/fn_effects.glass:50:81: anonymous fn tried to use fs.read(secret/key.txt), which its signature does not allow
+    its signature allows: fs.read(config/)
+    at anonymous fn, called from read_config at testdata/cases/fn_effects.glass:51:15
+    at read_config, called from main at testdata/cases/fn_effects.glass:73:22
+--- exit code 1

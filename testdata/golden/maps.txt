@@ -1,0 +1,29 @@
+$ glass test testdata/cases/maps.glass
+--- stdout
+PASS  testdata/cases/maps.glass: generic code can use maps
+PASS  testdata/cases/maps.glass: maps are values
+PASS  testdata/cases/maps.glass: order is the order keys were added
+PASS  testdata/cases/maps.glass: lots of removes
+
+4 passed, 0 failed
+--- exit code 0
+
+$ glass run testdata/cases/maps.glass --name Ada
+--- stdout
+["a": 3, "b": 2, "c": 1]
+["a", "b", "c"]
+[3, 2, 1]
+3
+3
+0
+["x": [1, 2, 9], "y": [3]]
+["x": [1, 2], "y": [3]]
+["y": [3]]
+true
+third
+Option.None
+1
+[:]
+--- stderr
+testdata/cases/maps.glass:152:12: key "nope" is not in this map; use get(m, k) when it may be missing
+--- exit code 1

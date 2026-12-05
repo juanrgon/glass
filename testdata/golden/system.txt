@@ -1,0 +1,18 @@
+$ glass test testdata/cases/system.glass
+--- stdout
+PASS  testdata/cases/system.glass: programs cannot run in examples
+PASS  testdata/cases/system.glass: folders are not available in examples
+PASS  testdata/cases/system.glass: eprint writes to the captured output
+PASS  testdata/cases/system.glass: characters and their numbers
+PASS  testdata/cases/system.glass: a hash is 64 hex digits
+FAIL  testdata/cases/system.glass: char_code needs one character
+      testdata/cases/system.glass:61:21: char_code needs a single character, not "ab"
+FAIL  testdata/cases/system.glass: from_char_code needs a real character
+      testdata/cases/system.glass:65:26: -1 is not a Unicode character number
+PASS  testdata/cases/system.glass: a function type can list proc after another effect
+
+6 passed, 2 failed
+--- exit code 1
+
+$ glass run testdata/cases/system.glass --name Ada
+--- exit code 0

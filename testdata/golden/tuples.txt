@@ -1,0 +1,13 @@
+$ glass test testdata/cases/tuples.glass
+--- stdout
+PASS  testdata/cases/tuples.glass: tuples hold a few values together
+PASS  testdata/cases/tuples.glass: taking apart in a for loop
+PASS  testdata/cases/tuples.glass: tuples are values
+
+3 passed, 0 failed
+--- exit code 0
+
+$ glass run testdata/cases/tuples.glass --name Ada
+--- stderr
+testdata/cases/tuples.glass:77:14: zip needs lists of the same length, but got 3 and 2
+--- exit code 1

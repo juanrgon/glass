@@ -1,0 +1,11 @@
+$ glass test testdata/cases/lists_are_values.glass
+--- stdout
+PASS  testdata/cases/lists_are_values.glass: copies never change
+PASS  testdata/cases/lists_are_values.glass: records hold copies
+PASS  testdata/cases/lists_are_values.glass: mut params change only the caller's variable
+PASS  testdata/cases/lists_are_values.glass: push in a loop
+PASS  testdata/cases/lists_are_values.glass: loops see the list as it was
+PASS  testdata/cases/lists_are_values.glass: sort makes its own copy
+
+6 passed, 0 failed
+--- exit code 0

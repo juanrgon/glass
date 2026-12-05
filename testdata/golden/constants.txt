@@ -1,0 +1,12 @@
+$ glass test testdata/cases/constants.glass
+--- stdout
+PASS  testdata/cases/constants.glass: constants read like the value they name
+PASS  testdata/cases/constants.glass: a copy of a constant can change
+
+2 passed, 0 failed
+--- exit code 0
+
+$ glass run testdata/cases/constants.glass --name Ada
+--- stdout
+hi, up to 3 items
+--- exit code 0

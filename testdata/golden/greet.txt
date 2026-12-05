@@ -1,0 +1,11 @@
+$ glass test examples/greet.glass
+--- stdout
+PASS  examples/greet.glass: flags are found by name
+
+1 passed, 0 failed
+--- exit code 0
+
+$ glass run examples/greet.glass --name Ada
+--- stdout
+Hello, Ada!
+--- exit code 0

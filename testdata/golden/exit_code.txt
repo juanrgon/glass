@@ -1,0 +1,10 @@
+$ glass test testdata/cases/exit_code.glass
+--- stdout
+
+0 passed, 0 failed
+--- exit code 0
+
+$ glass run testdata/cases/exit_code.glass --name Ada
+--- stdout
+exiting with 7
+--- exit code 7

@@ -1,0 +1,12 @@
+$ glass test testdata/cases/passing.glass
+--- stdout
+PASS  testdata/cases/passing.glass: a field can be passed as mut
+PASS  testdata/cases/passing.glass: passing a value does not let the callee change it
+PASS  testdata/cases/passing.glass: a function made from an argument keeps the value it saw
+PASS  testdata/cases/passing.glass: a mut argument and a plain one stay separate
+
+4 passed, 0 failed
+--- exit code 0
+
+$ glass run testdata/cases/passing.glass --name Ada
+--- exit code 0

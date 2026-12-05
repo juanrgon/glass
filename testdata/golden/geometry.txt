@@ -1,0 +1,6 @@
+$ glass test testdata/programs/geometry.glass
+--- stdout
+PASS  testdata/programs/geometry.glass: perimeter of a square
+
+1 passed, 0 failed
+--- exit code 0

@@ -1,0 +1,15 @@
+$ glass test testdata/programs/runtime.glass
+--- stdout
+PASS  testdata/programs/runtime.glass: decimals are exact
+PASS  testdata/programs/runtime.glass: integer division is explicit
+PASS  testdata/programs/runtime.glass: units stay attached
+PASS  testdata/programs/runtime.glass: enums and match
+PASS  testdata/programs/runtime.glass: mut parameters change the caller's variable
+PASS  testdata/programs/runtime.glass: copies never share changes
+PASS  testdata/programs/runtime.glass: records are values
+PASS  testdata/programs/runtime.glass: lists and text
+PASS  testdata/programs/runtime.glass: loops
+PASS  testdata/programs/runtime.glass: examples run in a sandbox
+
+10 passed, 0 failed
+--- exit code 0

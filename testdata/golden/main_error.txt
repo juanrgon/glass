@@ -1,0 +1,12 @@
+$ glass test testdata/cases/main_error.glass
+--- stdout
+
+0 passed, 0 failed
+--- exit code 0
+
+$ glass run testdata/cases/main_error.glass --name Ada
+--- stdout
+before
+--- stderr
+main returned an error: Problem.Broken("disk")
+--- exit code 1

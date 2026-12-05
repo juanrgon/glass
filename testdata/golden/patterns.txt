@@ -1,0 +1,12 @@
+$ glass test testdata/cases/patterns.glass
+--- stdout
+PASS  testdata/cases/patterns.glass: record patterns look inside by field name
+PASS  testdata/cases/patterns.glass: guards fall through to the next arm
+
+2 passed, 0 failed
+--- exit code 0
+
+$ glass run testdata/cases/patterns.glass --name Ada
+--- stdout
+somewhere else
+--- exit code 0

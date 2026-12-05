@@ -1,0 +1,22 @@
+$ glass test testdata/cases/failing_examples.glass
+--- stdout
+FAIL  testdata/cases/failing_examples.glass: overflow
+      testdata/cases/failing_examples.glass:7:16: Int overflow
+FAIL  testdata/cases/failing_examples.glass: wrong answers keep going
+      testdata/cases/failing_examples.glass:12:5: expect failed: add(1, 2) == 4
+          add(1, 2) is 3
+      testdata/cases/failing_examples.glass:13:5: expect failed: add(2, 2) == 4 and add(1, 1) == 3
+          add(1, 1) is 2
+      testdata/cases/failing_examples.glass:14:5: expect failed: [1, 2] == [1, 2, 3]
+          [1, 2] is [1, 2]
+          [1, 2, 3] is [1, 2, 3]
+      output:
+        start
+        end
+FAIL  testdata/cases/failing_examples.glass: index out of range
+      testdata/cases/failing_examples.glass:20:14: index 5 is out of range for a list of length 3
+FAIL  testdata/cases/failing_examples.glass: panic
+      testdata/cases/failing_examples.glass:24:10: panic: stop here
+
+0 passed, 4 failed
+--- exit code 1

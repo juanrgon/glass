@@ -1,0 +1,14 @@
+$ glass test testdata/cases/loops.glass
+--- stdout
+PASS  testdata/cases/loops.glass: break leaves the loop
+PASS  testdata/cases/loops.glass: continue skips the rest of one round
+PASS  testdata/cases/loops.glass: break and continue inside match and nested loops
+PASS  testdata/cases/loops.glass: break and continue inside an if that gives a value
+
+4 passed, 0 failed
+--- exit code 0
+
+$ glass run testdata/cases/loops.glass --name Ada
+--- stdout
+2500
+--- exit code 0

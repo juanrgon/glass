@@ -1,0 +1,6 @@
+$ glass test testdata/programs/imports.glass
+--- stdout
+PASS  testdata/programs/imports.glass: imported functions, types and units work
+
+1 passed, 0 failed
+--- exit code 0
