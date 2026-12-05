@@ -3,6 +3,10 @@ type Pair[A, B] {
     second: B
 }
 
+enum Option { // ERROR "Option is a built-in type"
+    Yes
+}
+
 enum Maybe[T] {
     Just(T)
     Nothing
@@ -60,5 +64,6 @@ fn uses_values() -> Int {
     let p: Pair[Int, Str] = Pair(first: "a", second: "b") // ERROR "field first needs Int, not Str"
     let m: Maybe[Int] = Maybe.Just("x") // ERROR "argument #1 of Maybe.Just needs Int, not Str"
     let s: Str = first([1, 2]) // ERROR "s is declared as Str but the value is Int"
+    let o: Option[Int] = None // ERROR "write Option.None"
     0
 }
